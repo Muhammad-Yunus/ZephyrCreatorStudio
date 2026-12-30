@@ -1,0 +1,6 @@
+{
+  "name": "Zephyr Creator Studio",
+  "description": "Visual drag-and-drop schematic IDE, nRF52840 Pro Micro pin planner, and Zephyr RTOS C/C++ firmware generator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

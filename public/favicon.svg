@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="zephyr-grad" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0070C5" />
+      <stop offset="55%" stop-color="#338DD1" />
+      <stop offset="100%" stop-color="#9454DB" />
+    </linearGradient>
+    <linearGradient id="zephyr-accent" x1="16" y1="16" x2="48" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD2F7" />
+      <stop offset="100%" stop-color="#AF7FE4" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#zephyr-grad)" />
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="13.25" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5" />
+  <!-- Stylized circuit Z + schematic nodes -->
+  <path d="M18 19 H46 L24 45 H46" stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="18" cy="19" r="4.2" fill="#7DD2F7" stroke="#0070C5" stroke-width="2" />
+  <circle cx="46" cy="45" r="4.2" fill="#AF7FE4" stroke="#7929D2" stroke-width="2" />
+</svg>
