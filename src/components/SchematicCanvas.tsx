@@ -86,6 +86,16 @@ export function SchematicCanvas({
     startClientY: number;
     origX: number;
     origY: number;
+    isFrame?: boolean;
+    containedOrigins?: Record<string, { x: number; y: number }>;
+  } | null>(null);
+
+  const [resizing, setResizing] = useState<{
+    nodeId: string;
+    startClientX: number;
+    startClientY: number;
+    origW: number;
+    origH: number;
   } | null>(null);
 
   const [panning, setPanning] = useState<{
@@ -101,6 +111,8 @@ export function SchematicCanvas({
   const wheelPersistTimerRef = useRef<number | null>(null);
 
   const { viewport, nodes, edges } = canvasState;
+  const frameNodes = useMemo(() => nodes.filter((n) => n.category === 'frame'), [nodes]);
+  const componentNodes = useMemo(() => nodes.filter((n) => n.category !== 'frame'), [nodes]);
 
   const bounds = useMemo(() => {
     let minX = 0;
@@ -182,21 +194,50 @@ export function SchematicCanvas({
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
-      if (dragging) {
-        const dx = (e.clientX - dragging.startClientX) / viewport.zoom;
-        const dy = (e.clientY - dragging.startClientY) / viewport.zoom;
+      if (resizing) {
+        const dx = (e.clientX - resizing.startClientX) / viewport.zoom;
+        const dy = (e.clientY - resizing.startClientY) / viewport.zoom;
         const step = snapToGrid ? 16 : 1;
-        const nextX = Math.round((dragging.origX + dx) / step) * step;
-        const nextY = Math.round((dragging.origY + dy) / step) * step;
+        const nextW = Math.max(192, Math.round((resizing.origW + dx) / step) * step);
+        const nextH = Math.max(112, Math.round((resizing.origH + dy) / step) * step);
 
         onChangeCanvas(
           {
             ...canvasState,
             nodes: canvasState.nodes.map((n) =>
-              n.id === dragging.nodeId ? { ...n, x: nextX, y: nextY } : n
+              n.id === resizing.nodeId ? { ...n, width: nextW, height: nextH } : n
             ),
+          },
+          false
+        );
+      } else if (dragging) {
+        const dx = (e.clientX - dragging.startClientX) / viewport.zoom;
+        const dy = (e.clientY - dragging.startClientY) / viewport.zoom;
+        const step = snapToGrid ? 16 : 1;
+        const nextX = Math.round((dragging.origX + dx) / step) * step;
+        const nextY = Math.round((dragging.origY + dy) / step) * step;
+        const deltaX = nextX - dragging.origX;
+        const deltaY = nextY - dragging.origY;
+        const movedIds = new Set<string>([dragging.nodeId]);
+        if (dragging.isFrame && dragging.containedOrigins) {
+          for (const cid of Object.keys(dragging.containedOrigins)) {
+            movedIds.add(cid);
+          }
+        }
+
+        onChangeCanvas(
+          {
+            ...canvasState,
+            nodes: canvasState.nodes.map((n) => {
+              if (n.id === dragging.nodeId) return { ...n, x: nextX, y: nextY };
+              const origin = dragging.containedOrigins?.[n.id];
+              if (dragging.isFrame && origin) {
+                return { ...n, x: origin.x + deltaX, y: origin.y + deltaY };
+              }
+              return n;
+            }),
             edges: canvasState.edges.map((ed) =>
-              ed.source === dragging.nodeId || ed.target === dragging.nodeId
+              movedIds.has(ed.source) || movedIds.has(ed.target)
                 ? { ...ed, waypoints: undefined }
                 : ed
             ),
@@ -219,6 +260,10 @@ export function SchematicCanvas({
     };
 
     const onUp = () => {
+      if (resizing) {
+        setResizing(null);
+        onChangeCanvas(canvasState, true);
+      }
       if (dragging) {
         setDragging(null);
         onChangeCanvas(canvasState, true);
@@ -229,7 +274,7 @@ export function SchematicCanvas({
       }
     };
 
-    if (dragging || panning) {
+    if (resizing || dragging || panning) {
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onUp);
       return () => {
@@ -237,7 +282,7 @@ export function SchematicCanvas({
         window.removeEventListener('mouseup', onUp);
       };
     }
-  }, [dragging, panning, canvasState, viewport, snapToGrid, onChangeCanvas]);
+  }, [resizing, dragging, panning, canvasState, viewport, snapToGrid, onChangeCanvas]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -299,14 +344,44 @@ export function SchematicCanvas({
     setProbedEdge(null);
 
     if (toolMode === 'select') {
+      const isFrame = node.category === 'frame';
+      const containedOrigins: Record<string, { x: number; y: number }> = {};
+      if (isFrame) {
+        for (const other of nodes) {
+          if (other.id === node.id) continue;
+          const cx = other.x + other.width / 2;
+          const cy = other.y + other.height / 2;
+          if (cx >= node.x && cx <= node.x + node.width && cy >= node.y && cy <= node.y + node.height) {
+            containedOrigins[other.id] = { x: other.x, y: other.y };
+          }
+        }
+      }
       setDragging({
         nodeId: node.id,
         startClientX: e.clientX,
         startClientY: e.clientY,
         origX: node.x,
         origY: node.y,
+        isFrame,
+        containedOrigins: isFrame ? containedOrigins : undefined,
       });
     }
+  };
+
+  const handleMouseDownResizeFrame = (e: React.MouseEvent, node: SchematicNode) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onSelectNode(node.id);
+    setSelectedEdgeId(null);
+    setProbedEdge(null);
+    setResizing({
+      nodeId: node.id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origW: node.width,
+      origH: node.height,
+    });
   };
 
   const handleCanvasMouseDown = (e: React.MouseEvent) => {
@@ -403,11 +478,17 @@ export function SchematicCanvas({
 
   const handleAddComponent = (template: ComponentTemplate) => {
     const existingCount = nodes.filter((n) => n.type === template.type).length;
-    const baseName = template.type
-      .split('_')
-      .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
-      .join('_');
-    const instanceName = `${baseName}_${existingCount + 1}`;
+    const baseName =
+      template.type === 'while_loop'
+        ? 'Main_Loop'
+        : template.type === 'while_cond'
+        ? 'Cond_Loop'
+        : template.type
+            .split('_')
+            .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
+            .join('_');
+    const instanceName =
+      template.category === 'frame' && existingCount === 0 ? baseName : `${baseName}_${existingCount + 1}`;
 
     const newNode: SchematicNode = {
       id: `${template.type}_${Date.now().toString(36)}`,
@@ -519,6 +600,89 @@ export function SchematicCanvas({
         className="absolute inset-0 origin-top-left"
         style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})` }}
       >
+        {/* Execution Region Loop Frames (rendered BEHIND wires & blocks so inner schematic stays fully interactive) */}
+        {frameNodes.map((frame) => {
+          const isConditional =
+            frame.type === 'while_cond' || String(frame.properties.loopMode ?? 'forever') === 'conditional';
+          const isSelected = selectedNodeId === frame.id;
+          const isHighlighted = highlightedNodeId === frame.id;
+          const condText = isConditional ? String(frame.properties.condition ?? 'g_loop_active') : '1';
+          const delayMs = Number(frame.properties.delayMs ?? (isConditional ? 50 : 20));
+          const maxIter = Number(frame.properties.maxIterations ?? 0);
+          const strokeColor = isConditional ? '#9454DB' : '#0070C5';
+          const insideCount = componentNodes.filter((n) => {
+            const cx = n.x + n.width / 2;
+            const cy = n.y + n.height / 2;
+            return cx >= frame.x && cx <= frame.x + frame.width && cy >= frame.y && cy <= frame.y + frame.height;
+          }).length;
+
+          return (
+            <div
+              key={frame.id}
+              style={{
+                left: frame.x,
+                top: frame.y,
+                width: frame.width,
+                height: frame.height,
+                borderColor: strokeColor,
+                backgroundColor: isConditional ? 'rgba(148, 84, 219, 0.035)' : 'rgba(0, 112, 197, 0.035)',
+              }}
+              className={`absolute rounded-none border-2 border-dashed pointer-events-none select-none transition-shadow ${
+                isSelected || isHighlighted ? 'ring-2 ring-offset-1 ring-[#338DD1]/50' : ''
+              }`}
+            >
+              {/* Top-left clickable tab bar (drag to move frame + contained blocks, double-click for Properties) */}
+              <div
+                onMouseDown={(e) => handleMouseDownNode(e, frame)}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  onDoubleClickNode(frame.id);
+                }}
+                style={{
+                  backgroundColor: isConditional ? '#F3E8FF' : '#E0F2FE',
+                  borderColor: strokeColor,
+                  color: isConditional ? '#581C87' : '#0C4A6E',
+                }}
+                className="pointer-events-auto cursor-move inline-flex items-center gap-1.5 px-2.5 h-[24px] border-r-2 border-b-2 text-[11px] font-mono font-semibold whitespace-nowrap max-w-full overflow-hidden"
+                title="Drag tab to move loop region and blocks inside · Double-click to edit condition & delay"
+              >
+                <span className="truncate">
+                  WHILE ({condText}) · {frame.instanceName}
+                </span>
+                <span className="text-[9.5px] font-normal opacity-75 shrink-0">
+                  {delayMs}ms{maxIter > 0 ? ` · max ${maxIter}` : ''} · {insideCount} blk
+                </span>
+              </div>
+
+              {/* Subtle border drag strip along bottom/right/top edges */}
+              <div
+                onMouseDown={(e) => handleMouseDownNode(e, frame)}
+                className="pointer-events-auto cursor-move absolute -top-1 left-0 right-0 h-[6px]"
+              />
+              <div
+                onMouseDown={(e) => handleMouseDownNode(e, frame)}
+                className="pointer-events-auto cursor-move absolute top-0 bottom-0 -left-1 w-[6px]"
+              />
+
+              {/* Bottom-right 16px-grid resize handle */}
+              <div
+                onMouseDown={(e) => handleMouseDownResizeFrame(e, frame)}
+                style={{
+                  borderColor: strokeColor,
+                  backgroundColor: '#FFFFFF',
+                }}
+                className="pointer-events-auto absolute -right-[2px] -bottom-[2px] w-[14px] h-[14px] border-2 cursor-nwse-resize flex items-center justify-center hover:brightness-95"
+                title="Drag to resize Execution Region frame (snaps to 16px grid)"
+              >
+                <span
+                  style={{ borderColor: strokeColor }}
+                  className="w-[6px] h-[6px] border-r-2 border-b-2"
+                />
+              </div>
+            </div>
+          );
+        })}
+
         <svg
           width="1600"
           height="1000"
@@ -633,7 +797,7 @@ export function SchematicCanvas({
           ))}
         </svg>
 
-        {nodes.map((node) => (
+        {componentNodes.map((node) => (
           <SchematicNodeCard
             key={node.id}
             node={node}
@@ -913,6 +1077,8 @@ export function SchematicCanvas({
                     ? 'OTA'
                     : grp === 'Digital Logic'
                     ? 'Logic'
+                    : grp === 'Code & Control'
+                    ? 'Control'
                     : grp}
                 </button>
               ))}

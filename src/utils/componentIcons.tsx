@@ -145,6 +145,9 @@ const ICON_BY_TYPE: Record<string, ComponentType<LucideProps>> = {
   not_gate: Binary,
   dff: Box,
   schmitt: Activity,
+  // Code & Control
+  while_loop: Repeat,
+  while_cond: Workflow,
   // Misc safety
   file: FileCode2,
 };
@@ -160,6 +163,7 @@ const GROUP_BADGE_STYLE: Record<LibraryGroup, string> = {
   'OTA & Bootloader': 'bg-purple-50 border-purple-200 text-[#9454DB]',
   'RTOS & SDK': 'bg-indigo-50 border-indigo-200 text-indigo-700',
   'Digital Logic': 'bg-teal-50 border-teal-200 text-teal-700',
+  'Code & Control': 'bg-sky-50 border-sky-200 text-[#0070C5]',
 };
 
 export function ComponentLibraryIcon({

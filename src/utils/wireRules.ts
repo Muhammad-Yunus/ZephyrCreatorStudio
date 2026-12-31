@@ -131,6 +131,20 @@ export function validateWireConnection(
   }
 
   // 5. Strict signal domain matching between peripheral / logic / RTOS blocks
+  // Exception: Logger.in accepts formatted readings or event pulses from any non-analog domain.
+  const isLoggerSink =
+    (tgtNode.type === 'logger' && tgtPort.id === 'in') ||
+    (srcNode.type === 'logger' && srcPort.id === 'in');
+  if (isLoggerSink) {
+    const otherPort = tgtNode.type === 'logger' ? srcPort : tgtPort;
+    if (otherPort.signalType !== 'analog') {
+      return {
+        valid: true,
+        resolvedSignalType: otherPort.signalType,
+      };
+    }
+  }
+
   const allowed = SIGNAL_COMPAT[srcPort.signalType] ?? [];
   if (!allowed.includes(tgtPort.signalType)) {
     return {

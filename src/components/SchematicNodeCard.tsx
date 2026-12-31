@@ -371,10 +371,18 @@ export function SchematicNodeCard({
         )}
 
         {node.type === 'uart' && (
-          <div className="mt-2 self-start ml-0.5">
-            <div className="px-1.5 py-0.5 bg-white border border-slate-300 rounded-[2px] text-[8.5px] font-mono text-slate-700 tabular-nums">
+          <div className="mt-10 self-start ml-0.5 flex flex-col gap-0.5 max-w-[82px]">
+            <div className="px-1.5 py-0.5 bg-white border border-slate-300 rounded-[2px] text-[8.5px] font-mono text-slate-700 tabular-nums w-fit">
               {String(node.properties.baudRate ?? 115200)} bps
             </div>
+            {String(node.properties.txMessage ?? '').trim() && (
+              <div
+                title={String(node.properties.txMessage ?? '')}
+                className="px-1 py-0.5 bg-sky-50 border border-sky-200 rounded-[2px] text-[7.5px] font-mono text-sky-800 truncate max-w-[78px]"
+              >
+                &quot;{String(node.properties.txMessage ?? '').trim()}&quot;
+              </div>
+            )}
           </div>
         )}
 

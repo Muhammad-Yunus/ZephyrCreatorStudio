@@ -1,12 +1,15 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import type React from 'react';
 import {
   Cpu,
+  Maximize2,
   Minus,
   Plus,
   RotateCcw,
   SlidersHorizontal,
   AlertTriangle,
+  CheckCircle2,
+  AlertCircle,
 } from 'lucide-react';
 import {
   BOARD_IMAGE_PATH,
@@ -17,7 +20,9 @@ import {
   getBoardLabelForGpio,
   getPadSpec,
 } from '../data/componentLibrary';
-import type { PinMappingRecord, SchematicNode } from '../types/schematic';
+import { collectWhileLoopScope, lintCCondition } from '../utils/conditionLinter';
+import { ConditionEditorModal } from './ConditionEditorModal';
+import type { PinMappingRecord, SchematicEdge, SchematicNode } from '../types/schematic';
 
 export type RightSidebarTab = 'pin-planner' | 'properties';
 
@@ -27,6 +32,8 @@ interface PinPlannerSidebarProps {
   width: number;
   onChangeWidth: (nextWidth: number) => void;
   pinMappings: PinMappingRecord[];
+  nodes?: SchematicNode[];
+  edges?: SchematicEdge[];
   selectedNode: SchematicNode | null;
   highlightedNodeId: string | null;
   onHighlightNode: (nodeId: string | null) => void;
@@ -132,6 +139,8 @@ export function PinPlannerSidebar({
   width,
   onChangeWidth,
   pinMappings,
+  nodes = [],
+  edges = [],
   selectedNode,
   highlightedNodeId,
   onHighlightNode,
@@ -140,6 +149,22 @@ export function PinPlannerSidebar({
 }: PinPlannerSidebarProps) {
   const chipStageRef = useRef<HTMLDivElement>(null);
   const [boardError, setBoardError] = useState(false);
+  const [conditionModalOpen, setConditionModalOpen] = useState(false);
+
+  const isLoopFrameSelected =
+    selectedNode?.type === 'while_loop' || selectedNode?.type === 'while_cond';
+  const conditionScope = useMemo(
+    () =>
+      isLoopFrameSelected && selectedNode
+        ? collectWhileLoopScope(nodes, edges, pinMappings, selectedNode)
+        : null,
+    [isLoopFrameSelected, selectedNode, nodes, edges, pinMappings]
+  );
+  const conditionLint = useMemo(() => {
+    if (!isLoopFrameSelected || !selectedNode || !conditionScope) return null;
+    const expr = String(selectedNode.properties.condition ?? 'g_loop_active');
+    return lintCCondition(expr, conditionScope.symbols);
+  }, [isLoopFrameSelected, selectedNode, conditionScope]);
 
   // Mouse-wheel zoom & pan for the transparent PCB diagram
   const [chipZoom, setChipZoom] = useState(1);
@@ -861,6 +886,25 @@ export function PinPlannerSidebar({
                       <option value="921600">921600</option>
                     </select>
                   </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-medium text-slate-600">
+                      TX Message (on &apos;send&apos; trigger)
+                    </label>
+                    <input
+                      type="text"
+                      value={String(selectedNode.properties.txMessage ?? '')}
+                      placeholder="Hello from nRF52840 ProMicro!"
+                      onChange={(e) =>
+                        onUpdateNodeProperty(selectedNode.id, {
+                          properties: { ...selectedNode.properties, txMessage: e.target.value },
+                        })
+                      }
+                      className="w-full h-[30px] px-2.5 rounded-md border border-[#E2E8F0] bg-white font-mono text-[11px] text-[#0F172A] focus:outline-none focus:border-sky-400"
+                    />
+                    <div className="text-[10px] text-slate-400 leading-snug">
+                      Sent via <code>uart_poll_out</code> whenever a timer/button triggers <code>send</code>. Incoming data wired to <code>tx_data</code> is formatted and transmitted automatically.
+                    </div>
+                  </div>
                 </>
               )}
 
@@ -1058,6 +1102,156 @@ export function PinPlannerSidebar({
                 </>
               )}
 
+              {(selectedNode.type === 'while_loop' || selectedNode.type === 'while_cond') && (
+                <div className="space-y-2.5 p-2.5 rounded-lg border border-sky-200 bg-sky-50/40">
+                  <div className="text-[11px] font-semibold text-[#0070C5]">
+                    Execution Region Loop Settings
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[10.5px] font-medium text-slate-600">Loop Mode</label>
+                    <select
+                      value={String(selectedNode.properties.loopMode ?? (selectedNode.type === 'while_cond' ? 'conditional' : 'forever'))}
+                      onChange={(e) => {
+                        const mode = e.target.value;
+                        onUpdateNodeProperty(selectedNode.id, {
+                          properties: {
+                            ...selectedNode.properties,
+                            loopMode: mode,
+                            condition: mode === 'forever' ? 'true' : String(selectedNode.properties.condition === 'true' ? 'g_loop_active' : selectedNode.properties.condition ?? 'g_loop_active'),
+                          },
+                        });
+                      }}
+                      className="w-full h-[28px] px-2 rounded-md border border-[#E2E8F0] bg-white font-mono text-[11px]"
+                    >
+                      <option value="forever">WHILE (1) — Forever Loop</option>
+                      <option value="conditional">WHILE (cond) — Conditional Loop</option>
+                    </select>
+                  </div>
+
+                  {String(selectedNode.properties.loopMode ?? (selectedNode.type === 'while_cond' ? 'conditional' : 'forever')) === 'conditional' && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-[10.5px] font-medium text-slate-600 font-mono">
+                          condition (bool)
+                        </label>
+                        {conditionLint && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold border ${
+                              conditionLint.errorCount > 0
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : conditionLint.inferredType === 'bool'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-amber-50 text-amber-700 border-amber-200'
+                            }`}
+                          >
+                            {conditionLint.errorCount > 0 ? (
+                              <AlertCircle className="w-2.5 h-2.5" />
+                            ) : conditionLint.inferredType === 'bool' ? (
+                              <CheckCircle2 className="w-2.5 h-2.5" />
+                            ) : (
+                              <AlertTriangle className="w-2.5 h-2.5" />
+                            )}
+                            {conditionLint.errorCount > 0
+                              ? `${conditionLint.errorCount} ERR`
+                              : conditionLint.inferredType === 'bool'
+                              ? 'BOOL'
+                              : conditionLint.inferredType.toUpperCase()}
+                          </span>
+                        )}
+                      </div>
+
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setConditionModalOpen(true)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setConditionModalOpen(true);
+                          }
+                        }}
+                        className="w-full rounded-md border border-[#CBD5E1] bg-[#0F172A] hover:border-[#0070C5] px-2.5 py-2 font-mono text-[11px] text-slate-100 cursor-pointer transition-colors"
+                        title="Click to open expandable C Condition Editor with linter & scope hints"
+                      >
+                        <div className="truncate">
+                          <span className="text-[#AF7FE4]">while</span> (
+                          <span className="text-[#7DD2F7]">
+                            {String(selectedNode.properties.condition ?? 'g_loop_active')}
+                          </span>
+                          )
+                        </div>
+                      </div>
+
+                      {conditionLint && conditionLint.diagnostics.length > 0 && (
+                        <div
+                          className={`text-[9.5px] leading-snug rounded px-2 py-1 border ${
+                            conditionLint.errorCount > 0
+                              ? 'bg-rose-50 border-rose-200 text-rose-700'
+                              : 'bg-amber-50 border-amber-200 text-amber-800'
+                          }`}
+                        >
+                          <span className="font-mono font-semibold mr-1">
+                            {conditionLint.diagnostics[0].code}
+                          </span>
+                          {conditionLint.diagnostics[0].message}
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setConditionModalOpen(true)}
+                        className="w-full h-[28px] px-2.5 rounded-md border border-[#338DD1]/60 bg-white hover:bg-sky-50 text-[#0070C5] text-[11px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <Maximize2 className="w-3 h-3" />
+                        <span>Expand C Condition Editor</span>
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label className="block text-[10.5px] font-medium text-slate-600 font-mono">delayMs</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={60000}
+                        value={Number(selectedNode.properties.delayMs ?? (selectedNode.type === 'while_cond' ? 50 : 20))}
+                        onChange={(e) =>
+                          onUpdateNodeProperty(selectedNode.id, {
+                            properties: {
+                              ...selectedNode.properties,
+                              delayMs: Math.max(1, Number(e.target.value) || 10),
+                            },
+                          })
+                        }
+                        className="w-full h-[28px] px-2 rounded-md border border-[#E2E8F0] bg-white font-mono text-[11px] tabular-nums"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[10.5px] font-medium text-slate-600 font-mono">maxIterations</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={1000000}
+                        value={Number(selectedNode.properties.maxIterations ?? 0)}
+                        onChange={(e) =>
+                          onUpdateNodeProperty(selectedNode.id, {
+                            properties: {
+                              ...selectedNode.properties,
+                              maxIterations: Math.max(0, Number(e.target.value) || 0),
+                            },
+                          })
+                        }
+                        className="w-full h-[28px] px-2 rounded-md border border-[#E2E8F0] bg-white font-mono text-[11px] tabular-nums"
+                      />
+                    </div>
+                  </div>
+                  <div className="text-[9.5px] text-slate-500 leading-snug">
+                    Any schematic block placed inside this dashed frame is synthesized strictly inside its <span className="font-mono">while</span> loop body. Set <span className="font-mono">maxIterations</span> to 0 for unbounded.
+                  </div>
+                </div>
+              )}
+
               {/* Remaining scalar properties (BLE TX power, stack size, MTU, mount point, etc.) */}
               {Object.entries(selectedNode.properties)
                 .filter(
@@ -1086,6 +1280,12 @@ export function PinPlannerSidebar({
                       'clockFrequency',
                       'gain',
                       'boardLabel',
+                      'txMessage',
+                      'loopMode',
+                      'condition',
+                      'delayMs',
+                      'maxIterations',
+                      'label',
                     ].includes(k) && !(k === 'frequencyHz' && selectedNode.type === 'pwm')
                 )
                 .map(([key, val]) => {
@@ -1213,6 +1413,26 @@ export function PinPlannerSidebar({
             </div>
           )}
         </div>
+      )}
+      {selectedNode && isLoopFrameSelected && (
+        <ConditionEditorModal
+          open={conditionModalOpen}
+          frameNode={selectedNode}
+          nodes={nodes}
+          edges={edges}
+          pinMappings={pinMappings}
+          initialCondition={String(selectedNode.properties.condition ?? 'g_loop_active')}
+          onClose={() => setConditionModalOpen(false)}
+          onApply={(nextCondition) =>
+            onUpdateNodeProperty(selectedNode.id, {
+              properties: {
+                ...selectedNode.properties,
+                loopMode: 'conditional',
+                condition: nextCondition,
+              },
+            })
+          }
+        />
       )}
     </aside>
   );

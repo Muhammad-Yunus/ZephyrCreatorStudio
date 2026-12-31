@@ -707,6 +707,8 @@ export default function App() {
               width={rightPanelWidth}
               onChangeWidth={handleChangeRightWidth}
               pinMappings={pinMappings}
+              nodes={canvasState.nodes}
+              edges={canvasState.edges}
               selectedNode={selectedNode}
               highlightedNodeId={highlightedNodeId}
               onHighlightNode={setHighlightedNodeId}

@@ -104,7 +104,7 @@ export function buildDefaultCanvasState(): CanvasState {
         instanceName: 'ADC_1',
         x: 176,
         y: 240,
-        width: 112,
+        width: 128,
         height: 112,
         caption: '[0.6V internal]',
         ports: [
@@ -113,6 +113,7 @@ export function buildDefaultCanvasState(): CanvasState {
           { id: 'vref', label: 'vref', side: 'left', offsetY: 80, direction: 'in', signalType: 'analog' },
           { id: 'soc', label: 'soc', side: 'right', offsetY: 48, direction: 'in', signalType: 'digital' },
           { id: 'eoc', label: 'eoc', side: 'right', offsetY: 64, direction: 'out', signalType: 'interrupt' },
+          { id: 'sample', label: 'sample', side: 'right', offsetY: 80, direction: 'out', signalType: 'bus' },
         ],
         properties: {
           zephyrDevice: 'adc',
@@ -340,11 +341,13 @@ export function buildDefaultCanvasState(): CanvasState {
         title: 'UART_1',
         subtitle: 'UART / nrf_uarte',
         instanceName: 'UART_1',
-        x: 800,
+        x: 784,
         y: 80,
-        width: 128,
+        width: 160,
         height: 128,
         ports: [
+          { id: 'send', label: 'send', side: 'left', offsetY: 48, direction: 'in', signalType: 'interrupt' },
+          { id: 'tx_data', label: 'tx_data', side: 'left', offsetY: 64, direction: 'in', signalType: 'bus' },
           { id: 'rx', label: 'rx', side: 'right', offsetY: 48, direction: 'in', signalType: 'bus' },
           { id: 'tx', label: 'tx', side: 'right', offsetY: 64, direction: 'out', signalType: 'bus' },
           { id: 'tx_interrupt', label: 'tx_interrupt', side: 'right', offsetY: 80, direction: 'out', signalType: 'interrupt' },
@@ -359,6 +362,7 @@ export function buildDefaultCanvasState(): CanvasState {
           flowControl: 'NONE',
           txPin: 'P0.06',
           rxPin: 'P0.08',
+          txMessage: 'Hello from nRF52840 ProMicro!',
         },
       },
       {

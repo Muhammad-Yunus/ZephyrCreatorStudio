@@ -1,6 +1,6 @@
 export type SignalType = 'clock' | 'digital' | 'pwm' | 'bus' | 'analog' | 'interrupt';
 
-export type NodeCategory = 'comms' | 'logic' | 'analog' | 'pin' | 'gate' | 'ref' | 'wireless' | 'rtos';
+export type NodeCategory = 'comms' | 'logic' | 'analog' | 'pin' | 'gate' | 'ref' | 'wireless' | 'rtos' | 'frame';
 
 export type ToolMode = 'select' | 'wire' | 'probe';
 

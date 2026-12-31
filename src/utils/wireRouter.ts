@@ -437,6 +437,8 @@ export function routeAllEdges(edges: SchematicEdge[], nodes: SchematicNode[]): M
     recordOccupied(occupied, pts, `${edge.source}:${edge.sourcePort}`);
   }
 
+  const obstacleNodes = nodes.filter((n) => n.category !== 'frame');
+
   // Second pass: obstacle-avoiding A* routing for auto-routed edges
   for (const edge of sorted) {
     if (result.has(edge.id)) continue;
@@ -447,7 +449,7 @@ export function routeAllEdges(edges: SchematicEdge[], nodes: SchematicNode[]): M
     const end = getPortPosition(tNode, edge.targetPort);
     if (!start || !end) continue;
     const netKey = `${edge.source}:${edge.sourcePort}`;
-    const pts = buildOrthogonalPoints(start, end, undefined, nodes, occupied, netKey);
+    const pts = buildOrthogonalPoints(start, end, undefined, obstacleNodes, occupied, netKey);
     result.set(edge.id, pts);
     recordOccupied(occupied, pts, netKey);
   }

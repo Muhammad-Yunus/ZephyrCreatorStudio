@@ -50,6 +50,16 @@ function sanitizeIdent(value: string): string {
   return cleaned || 'node';
 }
 
+function escapeCString(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\t/g, '\\t')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+}
+
 function txPowerKconfigSymbol(dbm: number): string {
   const validMap: Record<number, string> = {
     8: 'CONFIG_BT_CTLR_TX_PWR_PLUS_8=y',
@@ -321,6 +331,104 @@ export function generateZephyrProject(
   const notNodes = byType('not_gate');
   const dffNodes = byType('dff');
   const schmittNodes = byType('schmitt');
+  const frameNodes = nodes.filter(
+    (n) => n.category === 'frame' && (n.type === 'while_loop' || n.type === 'while_cond')
+  );
+
+  const isNodeInsideFrame = (node: SchematicNode, frame: SchematicNode): boolean => {
+    const cx = node.x + node.width / 2;
+    const cy = node.y + node.height / 2;
+    return cx >= frame.x && cx <= frame.x + frame.width && cy >= frame.y && cy <= frame.y + frame.height;
+  };
+  const getContainingFrame = (node: SchematicNode): SchematicNode | null => {
+    const enclosing = frameNodes.filter((f) => isNodeInsideFrame(node, f));
+    if (enclosing.length === 0) return null;
+    enclosing.sort((a, b) => a.width * a.height - b.width * b.height);
+    return enclosing[0];
+  };
+  const getContainingFrameById = (nodeId: string | null): SchematicNode | null => {
+    if (!nodeId) return null;
+    const node = nodes.find((n) => n.id === nodeId);
+    if (!node) return null;
+    return getContainingFrame(node);
+  };
+  const isConditionalFrame = (f: SchematicNode): boolean =>
+    f.type === 'while_cond' || String(f.properties.loopMode ?? 'forever') === 'conditional';
+  const sanitizeLoopCondition = (raw: string): string => {
+    const cleaned = raw
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '')
+      .replace(/[;{}]/g, '')
+      .replace(/[^\w\s()&|!<>=+\-*/.,?:]/g, '')
+      .trim();
+    return cleaned || 'g_loop_active';
+  };
+
+  // Pre-scan pin-to-logic-to-pin polling chains sitting inside Execution Region frames
+  // so DeviceTree overlay & main.cpp declare every polled pin cleanly with zero duplicates.
+  const frameInputPins = new Set<string>();
+  const frameOutputPins = new Set<string>();
+  const framePolledPinIds = new Set<string>();
+  const logicTypesForFrame = new Set(['not_gate', 'and_gate', 'or_gate', 'schmitt', 'control_reg', 'pin', 'gpio_button']);
+
+  const tracePinInputs = (frameId: string, nodeId: string, visited: Set<string>, foundInputs: Set<string>) => {
+    if (visited.has(nodeId)) return;
+    visited.add(nodeId);
+    const n = nodes.find((x) => x.id === nodeId);
+    if (!n) return;
+    if (n.type === 'pin') {
+      foundInputs.add(n.id);
+      return;
+    }
+    if (!['not_gate', 'and_gate', 'or_gate', 'schmitt'].includes(n.type)) return;
+    if (getContainingFrame(n)?.id !== frameId) return;
+    for (const e of edges) {
+      if (e.target === nodeId) {
+        tracePinInputs(frameId, e.source, visited, foundInputs);
+      }
+    }
+  };
+
+  for (const frame of frameNodes) {
+    const insidePins = pinNodes.filter((p) => getContainingFrame(p)?.id === frame.id);
+    for (const dst of insidePins) {
+      const incoming = edges.filter((e) => e.target === dst.id);
+      if (incoming.length === 0) continue;
+      const fromLogicOrPin = incoming.some((e) => {
+        const src = nodes.find((x) => x.id === e.source);
+        return Boolean(src && logicTypesForFrame.has(src.type) && (src.type === 'pin' || getContainingFrame(src)?.id === frame.id));
+      });
+      if (!fromLogicOrPin) continue;
+      const localInputs = new Set<string>();
+      for (const e of incoming) {
+        tracePinInputs(frame.id, e.source, new Set<string>([dst.id]), localInputs);
+      }
+      if (localInputs.size > 0 || incoming.some((e) => {
+        const src = nodes.find((x) => x.id === e.source);
+        return src?.type === 'control_reg' && getContainingFrame(src)?.id === frame.id;
+      })) {
+        frameOutputPins.add(dst.id);
+        framePolledPinIds.add(dst.id);
+        for (const inId of localInputs) {
+          frameInputPins.add(inId);
+          framePolledPinIds.add(inId);
+        }
+      }
+    }
+    // Also register pin inputs driving gpio_led blocks inside a frame
+    const insideLeds = ledNodes.filter((l) => getContainingFrame(l)?.id === frame.id);
+    for (const led of insideLeds) {
+      const incoming = edges.filter((e) => e.target === led.id && e.targetPort === 'in');
+      const localInputs = new Set<string>();
+      for (const e of incoming) {
+        tracePinInputs(frame.id, e.source, new Set<string>([led.id]), localInputs);
+      }
+      for (const inId of localInputs) {
+        frameInputPins.add(inId);
+        framePolledPinIds.add(inId);
+      }
+    }
+  }
 
   const usesBle =
     blePeriphs.length +
@@ -604,28 +712,54 @@ export function generateZephyrProject(
     dtsOverrides.push(`&uicr {\n\tnfct-pins-as-gpios;\n};`);
   }
 
-  if (usesUsbShell) {
-    dtsChosen.push(`zephyr,console = &cdc_acm_uart0;`);
+  const usbWiredToShell = edges.some((e) => {
+    const s = nodes.find((n) => n.id === e.source);
+    const t = nodes.find((n) => n.id === e.target);
+    return (
+      (s?.type === 'usb_cdc' && t?.type === 'shell') ||
+      (t?.type === 'usb_cdc' && s?.type === 'shell')
+    );
+  });
+
+  if (usesUsbShell || usbWiredToShell) {
+    dtsChosen.push(`zephyr,console = &cdc_acm_uart0; /* bound from USB_CDC -> Shell */`);
     dtsChosen.push(`zephyr,shell-uart = &cdc_acm_uart0;`);
   } else if (uartNodes.length > 0) {
     const dev = sanitizeIdent(String(uartNodes[0].properties.zephyrDevice ?? 'uart0'));
     dtsChosen.push(`zephyr,console = &${dev};`);
-    dtsChosen.push(`zephyr,shell-uart = &${dev};`);
+    if (shellNodes.length > 0) {
+      dtsChosen.push(`zephyr,shell-uart = &${dev};`);
+    }
   } else if (usbNodes.length > 0) {
     dtsChosen.push(`zephyr,console = &cdc_acm_uart0;`);
   }
 
-  // GPIO LEDs
+  // GPIO LEDs (plus any frame-polled output pin nodes not already listed)
   const ledEntries: { label: string; pin: ParsedGpio; activeLow: boolean; blinkMs: number }[] = [];
+  const ledLabelSet = new Set<string>();
   for (const l of ledNodes) {
+    const label = sanitizeIdent(l.instanceName.toLowerCase());
+    ledLabelSet.add(label);
     ledEntries.push({
-      label: sanitizeIdent(l.instanceName.toLowerCase()),
+      label,
       pin: parseGpio(String(l.properties.gpioPin ?? 'P0.15')),
       activeLow: Boolean(l.properties.activeLow),
       blinkMs: Math.max(50, Number(l.properties.blinkMs ?? 500)),
     });
   }
-  const ledPinNode = pinNodes.find((p) => /led/i.test(p.instanceName));
+  for (const p of pinNodes) {
+    if (!frameOutputPins.has(p.id)) continue;
+    const label = sanitizeIdent(p.instanceName.toLowerCase());
+    if (ledLabelSet.has(label)) continue;
+    ledLabelSet.add(label);
+    ledEntries.push({
+      label,
+      pin: parseGpio(p.gpioPin ?? String(p.properties.gpioPin ?? 'P0.15')),
+      activeLow: false,
+      blinkMs: 0,
+    });
+  }
+  const ledPinNode = pinNodes.find((p) => /led/i.test(p.instanceName) && !framePolledPinIds.has(p.id));
   if (ledPinNode && ledEntries.length === 0) {
     ledEntries.push({
       label: sanitizeIdent(ledPinNode.instanceName.toLowerCase()),
@@ -648,16 +782,30 @@ export function generateZephyrProject(
     );
   }
 
-  // Buttons
+  // Buttons (plus any frame-polled input pin nodes not already listed)
   const btnEntries: { label: string; pin: ParsedGpio; pullUp: boolean }[] = [];
+  const btnLabelSet = new Set<string>();
   for (const b of btnNodes) {
+    const label = sanitizeIdent(b.instanceName.toLowerCase());
+    btnLabelSet.add(label);
     btnEntries.push({
-      label: sanitizeIdent(b.instanceName.toLowerCase()),
+      label,
       pin: parseGpio(String(b.properties.gpioPin ?? 'P0.24')),
       pullUp: b.properties.pullUp !== false,
     });
   }
-  const btnPinNode = pinNodes.find((p) => /button|btn|sw/i.test(p.instanceName));
+  for (const p of pinNodes) {
+    if (!frameInputPins.has(p.id)) continue;
+    const label = sanitizeIdent(p.instanceName.toLowerCase());
+    if (btnLabelSet.has(label)) continue;
+    btnLabelSet.add(label);
+    btnEntries.push({
+      label,
+      pin: parseGpio(p.gpioPin ?? String(p.properties.gpioPin ?? 'P0.24')),
+      pullUp: true,
+    });
+  }
+  const btnPinNode = pinNodes.find((p) => /button|btn|sw/i.test(p.instanceName) && !framePolledPinIds.has(p.id));
   if (btnPinNode && btnEntries.length === 0) {
     btnEntries.push({
       label: sanitizeIdent(btnPinNode.instanceName.toLowerCase()),
@@ -1036,9 +1184,332 @@ export function generateZephyrProject(
     if (bleBasNodes.length > 0) includeSet.add(`#include <zephyr/bluetooth/services/bas.h>`);
   }
 
+  // ==================== Wire-Driven 1:1 Netlist Graph Helpers ====================
+  const nodeById = new Map<string, SchematicNode>(nodes.map((n) => [n.id, n]));
+
+  interface NormalizedLink {
+    fromNode: SchematicNode;
+    fromPort: string;
+    toNode: SchematicNode;
+    toPort: string;
+    edgeId: string;
+  }
+
+  // Normalize edges so data/event flow always runs driver (out) -> consumer (in/bidir),
+  // regardless of which port the user clicked first on the canvas.
+  const normalizedLinks: NormalizedLink[] = [];
+  for (const e of edges) {
+    const s = nodeById.get(e.source);
+    const t = nodeById.get(e.target);
+    if (!s || !t) continue;
+    const sp = s.ports.find((p) => p.id === e.sourcePort);
+    const tp = t.ports.find((p) => p.id === e.targetPort);
+    if (sp?.direction === 'in' && tp && tp.direction !== 'in') {
+      normalizedLinks.push({ fromNode: t, fromPort: tp.id, toNode: s, toPort: sp.id, edgeId: e.id });
+    } else {
+      normalizedLinks.push({ fromNode: s, fromPort: e.sourcePort, toNode: t, toPort: e.targetPort, edgeId: e.id });
+    }
+  }
+
+  const getOutTargets = (nodeId: string, portId?: string) =>
+    normalizedLinks.filter(
+      (l) => l.fromNode.id === nodeId && (portId === undefined || l.fromPort === portId)
+    );
+
+  const getInSources = (nodeId: string, portId?: string) =>
+    normalizedLinks.filter(
+      (l) => l.toNode.id === nodeId && (portId === undefined || l.toPort === portId)
+    );
+
+  interface ResolvedTriggerTarget {
+    node: SchematicNode;
+    port: string;
+    debounceMs: number | null;
+    via: string[];
+  }
+
+  // Follow event/trigger wires transparently through Schmitt debounce & PPI bridges.
+  const resolveEventChain = (startNodeId: string, startPortId?: string): ResolvedTriggerTarget[] => {
+    const results: ResolvedTriggerTarget[] = [];
+    const visited = new Set<string>();
+    const queue: { nodeId: string; portId?: string; debounceMs: number | null; via: string[] }[] = [
+      { nodeId: startNodeId, portId: startPortId, debounceMs: null, via: [] },
+    ];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      const outs = getOutTargets(cur.nodeId, cur.portId);
+      for (const link of outs) {
+        const key = `${link.toNode.id}:${link.toPort}`;
+        if (visited.has(key)) continue;
+        visited.add(key);
+        if (link.toNode.type === 'schmitt') {
+          const dms = Math.max(1, Number(link.toNode.properties.debounceMs ?? 25));
+          queue.push({
+            nodeId: link.toNode.id,
+            portId: undefined,
+            debounceMs: cur.debounceMs !== null ? Math.max(cur.debounceMs, dms) : dms,
+            via: [...cur.via, link.toNode.instanceName],
+          });
+        } else if (link.toNode.type === 'ppi_link') {
+          queue.push({
+            nodeId: link.toNode.id,
+            portId: undefined,
+            debounceMs: cur.debounceMs,
+            via: [...cur.via, link.toNode.instanceName],
+          });
+        } else if (link.toNode.type !== 'pin' && link.toNode.type !== 'vref_gnd') {
+          results.push({
+            node: link.toNode,
+            port: link.toPort,
+            debounceMs: cur.debounceMs,
+            via: cur.via,
+          });
+        }
+      }
+    }
+    return results;
+  };
+
+  const nodeIdent = (n: SchematicNode) => sanitizeIdent(n.instanceName.toLowerCase());
+  const uartDevVar = (n: SchematicNode) => `${sanitizeIdent(String(n.properties.zephyrDevice ?? 'uart0'))}_dev`;
+
+  // Track which blocks need ISR-safe deferred request flags or helpers
+  const uartSendFlagNodes = new Set<string>();
+  const uartNeedsWriteHelper = new Set<string>();
+  const adcSocFlagNodes = new Set<string>();
+  const wdtFeedFlagNodes = new Set<string>();
+  const smfEvtFlagNodes = new Set<string>();
+  const thrEvtFlagNodes = new Set<string>();
+  const buzTrigFlagNodes = new Set<string>();
+  const timerLogFlagNodes = new Set<string>();
+  const btnLogFlagNodes = new Set<string>();
+  let needsCstdio = false;
+  let needsCstring = false;
+
+  // Pre-scan wired triggers & data sinks so globals and includes are emitted cleanly
+  const eventSourceNodes: SchematicNode[] = [...kTimerNodes, ...btnNodes, ...compNodes, ...nfctNodes, ...rtcNodes];
+  for (const src of eventSourceNodes) {
+    const outPort =
+      src.type === 'k_timer'
+        ? 'tick'
+        : src.type === 'gpio_button'
+        ? 'irq'
+        : src.type === 'comp'
+        ? 'out'
+        : src.type === 'rtc'
+        ? 'alarm'
+        : 'evt';
+    for (const tgt of resolveEventChain(src.id, outPort)) {
+      if (tgt.node.type === 'uart' && tgt.port === 'send') {
+        uartSendFlagNodes.add(tgt.node.id);
+        uartNeedsWriteHelper.add(tgt.node.id);
+      } else if (tgt.node.type === 'adc' && tgt.port === 'soc') {
+        adcSocFlagNodes.add(tgt.node.id);
+      } else if (tgt.node.type === 'watchdog' && tgt.port === 'feed') {
+        wdtFeedFlagNodes.add(tgt.node.id);
+      } else if (tgt.node.type === 'smf' && tgt.port === 'evt') {
+        smfEvtFlagNodes.add(tgt.node.id);
+      } else if (tgt.node.type === 'k_thread' && tgt.port === 'run') {
+        thrEvtFlagNodes.add(tgt.node.id);
+      } else if (tgt.node.type === 'buzzer' && tgt.port === 'trig') {
+        buzTrigFlagNodes.add(tgt.node.id);
+      } else if (tgt.node.type === 'logger' && tgt.port === 'in') {
+        if (src.type === 'k_timer') timerLogFlagNodes.add(src.id);
+        if (src.type === 'gpio_button') btnLogFlagNodes.add(src.id);
+      }
+    }
+  }
+
+  for (const u of uartNodes) {
+    if (getInSources(u.id, 'tx_data').length > 0) {
+      uartNeedsWriteHelper.add(u.id);
+      needsCstdio = true;
+    }
+  }
+
+  const dataProducerCheck = [...adcNodes, ...tempNodes, ...batteryNodes, ...qdecNodes];
+  for (const p of dataProducerCheck) {
+    const outPort = p.type === 'battery_mon' ? 'mv' : p.type === 'qdec' ? 'rotation' : 'sample';
+    for (const lnk of getOutTargets(p.id, outPort)) {
+      if (lnk.toNode.type === 'ble_nus' && lnk.toPort === 'tx') {
+        needsCstdio = true;
+        needsCstring = true;
+      }
+      if (lnk.toNode.type === 'uart' && lnk.toPort === 'tx_data') {
+        needsCstdio = true;
+        uartNeedsWriteHelper.add(lnk.toNode.id);
+      }
+    }
+  }
+
+  if (needsCstdio) includeSet.add(`#include <cstdio>`);
+  if (needsCstring) includeSet.add(`#include <cstring>`);
+
   const globals: string[] = [];
   const initCode: string[] = [];
   const loopCode: string[] = [];
+  const frameLoopLines = new Map<string, string[]>();
+  const pushLoopLine = (ownerNodeId: string | null, code: string) => {
+    const f = getContainingFrameById(ownerNodeId);
+    if (f) {
+      const list = frameLoopLines.get(f.id) ?? [];
+      list.push(code);
+      frameLoopLines.set(f.id, list);
+    } else {
+      loopCode.push(code);
+    }
+  };
+  // Declare default loop control flag when any conditional frame references g_loop_active
+  const usesDefaultLoopFlag = frameNodes.some(
+    (f) => isConditionalFrame(f) && /\bg_loop_active\b/.test(sanitizeLoopCondition(String(f.properties.condition ?? 'g_loop_active')))
+  );
+  if (usesDefaultLoopFlag) {
+    globals.push(`static volatile bool g_loop_active = true;`);
+  }
+
+  // Shared polling UART string helper — emitted ONLY when at least one UART has wired send/tx_data
+  if (uartNeedsWriteHelper.size > 0) {
+    globals.push(
+      `static void uart_write_str(const struct device *dev, const char *str) {\n    if (!dev || !device_is_ready(dev) || !str) return;\n    while (*str != '\\0') {\n        uart_poll_out(dev, (unsigned char)(*str++));\n    }\n}`
+    );
+  }
+
+  // Helper: emit 1:1 data forwarding statements ONLY for sinks explicitly wired to producer.outPort
+  const emitDataForwarding = (
+    srcNode: SchematicNode,
+    outPort: string,
+    valueExpr: string,
+    fmtSpec: string,
+    label: string,
+    indent: string,
+    extraArgs?: string
+  ): string[] => {
+    const lines: string[] = [];
+    const args = extraArgs ? `${valueExpr}, ${extraArgs}` : valueExpr;
+    const targets = getOutTargets(srcNode.id, outPort).filter(
+      (l) => l.toNode.type !== 'pin' && l.toNode.type !== 'vref_gnd'
+    );
+    if (targets.length === 0) {
+      lines.push(`${indent}/* ${srcNode.instanceName}.${outPort} not wired to UART / Logger / BLE sink */`);
+      return lines;
+    }
+    for (const lnk of targets) {
+      const tgt = lnk.toNode;
+      if (tgt.type === 'uart' && lnk.toPort === 'tx_data') {
+        const devVar = uartDevVar(tgt);
+        lines.push(
+          `${indent}/* Wire ${srcNode.instanceName}.${outPort} -> ${tgt.instanceName}.tx_data */\n` +
+            `${indent}{\n` +
+            `${indent}    char tx_buf[64];\n` +
+            `${indent}    snprintf(tx_buf, sizeof(tx_buf), "${label}=${fmtSpec}\\r\\n", ${args});\n` +
+            `${indent}    uart_write_str(${devVar}, tx_buf);\n` +
+            `${indent}}`
+        );
+      } else if (tgt.type === 'logger' && lnk.toPort === 'in') {
+        if (hasLogger) {
+          lines.push(
+            `${indent}/* Wire ${srcNode.instanceName}.${outPort} -> ${tgt.instanceName}.in */\n` +
+              `${indent}LOG_INF("${label}=${fmtSpec}", ${args});`
+          );
+        }
+      } else if (tgt.type === 'ble_nus' && lnk.toPort === 'tx') {
+        lines.push(
+          `${indent}/* Wire ${srcNode.instanceName}.${outPort} -> ${tgt.instanceName}.tx */\n` +
+            `${indent}{\n` +
+            `${indent}    char nus_buf[64];\n` +
+            `${indent}    snprintf(nus_buf, sizeof(nus_buf), "${label}=${fmtSpec}\\r\\n", ${args});\n` +
+            `${indent}    bt_nus_send(NULL, reinterpret_cast<const uint8_t *>(nus_buf), strlen(nus_buf));\n` +
+            `${indent}}`
+        );
+      } else if (tgt.type === 'ble_bas' && lnk.toPort === 'pct') {
+        lines.push(
+          `${indent}/* Wire ${srcNode.instanceName}.${outPort} -> ${tgt.instanceName}.pct */\n` +
+            `${indent}bt_bas_set_battery_level(static_cast<uint8_t>(${valueExpr}));`
+        );
+      } else if (tgt.type === 'zbus' && lnk.toPort === 'pub') {
+        const ch = sanitizeIdent(String(tgt.properties.channelName ?? 'sensor_chan'));
+        lines.push(
+          `${indent}/* Wire ${srcNode.instanceName}.${outPort} -> ${tgt.instanceName}.pub */\n` +
+            `${indent}struct ${ch}_msg zmsg = { .value = static_cast<int32_t>(${valueExpr}) };\n` +
+            `${indent}zbus_chan_pub(&${ch}, &zmsg, K_NO_WAIT);`
+        );
+      } else if (tgt.type === 'k_msgq' && lnk.toPort === 'put') {
+        const qid = nodeIdent(tgt);
+        lines.push(
+          `${indent}/* Wire ${srcNode.instanceName}.${outPort} -> ${tgt.instanceName}.put */\n` +
+            `${indent}int32_t qmsg = static_cast<int32_t>(${valueExpr});\n` +
+            `${indent}k_msgq_put(&g_${qid}, &qmsg, K_NO_WAIT);`
+        );
+      }
+    }
+    return lines;
+  };
+
+  // Helper: build C statements for an event callback (k_timer ISR / button ISR / comp / nfc)
+  const buildEventActionLines = (
+    srcNode: SchematicNode,
+    outPort: string,
+    indent: string,
+    contextTag: string
+  ): { statements: string[]; maxDebounceMs: number | null } => {
+    const resolved = resolveEventChain(srcNode.id, outPort);
+    const statements: string[] = [];
+    let maxDebounceMs: number | null = null;
+    for (const r of resolved) {
+      if (r.debounceMs !== null) {
+        maxDebounceMs = maxDebounceMs !== null ? Math.max(maxDebounceMs, r.debounceMs) : r.debounceMs;
+      }
+      const viaNote = r.via.length > 0 ? ` via ${r.via.join(' -> ')}` : '';
+      const tid = nodeIdent(r.node);
+      if (r.node.type === 'gpio_led' && r.port === 'in') {
+        statements.push(
+          `${indent}/* ${srcNode.instanceName}.${outPort}${viaNote} -> ${r.node.instanceName}.in */\n` +
+            `${indent}gpio_pin_toggle_dt(&g_${tid});`
+        );
+      } else if (r.node.type === 'uart' && r.port === 'send') {
+        statements.push(
+          `${indent}/* ${srcNode.instanceName}.${outPort}${viaNote} -> ${r.node.instanceName}.send (serviced in main loop) */\n` +
+            `${indent}g_${tid}_send_req = true;`
+        );
+      } else if (r.node.type === 'adc' && r.port === 'soc') {
+        statements.push(
+          `${indent}/* ${srcNode.instanceName}.${outPort}${viaNote} -> ${r.node.instanceName}.soc (serviced in main loop) */\n` +
+            `${indent}g_${tid}_soc_req = true;`
+        );
+      } else if (r.node.type === 'k_work' && r.port === 'trigger') {
+        statements.push(
+          `${indent}/* ${srcNode.instanceName}.${outPort}${viaNote} -> ${r.node.instanceName}.trig */\n` +
+            `${indent}k_work_submit(&g_${tid});`
+        );
+      } else if (r.node.type === 'k_thread' && r.port === 'run') {
+        statements.push(
+          `${indent}/* ${srcNode.instanceName}.${outPort}${viaNote} -> ${r.node.instanceName}.evt */\n` +
+            `${indent}g_${tid}_evt = true;`
+        );
+      } else if (r.node.type === 'watchdog' && r.port === 'feed') {
+        statements.push(
+          `${indent}/* ${srcNode.instanceName}.${outPort}${viaNote} -> ${r.node.instanceName}.feed */\n` +
+            `${indent}g_${tid}_feed_req = true;`
+        );
+      } else if (r.node.type === 'smf' && r.port === 'evt') {
+        statements.push(
+          `${indent}/* ${srcNode.instanceName}.${outPort}${viaNote} -> ${r.node.instanceName}.evt */\n` +
+            `${indent}g_${tid}_evt_req = true;`
+        );
+      } else if (r.node.type === 'buzzer' && r.port === 'trig') {
+        statements.push(
+          `${indent}/* ${srcNode.instanceName}.${outPort}${viaNote} -> ${r.node.instanceName}.trig */\n` +
+            `${indent}g_${tid}_beep_req = true;`
+        );
+      } else if (r.node.type === 'logger' && r.port === 'in') {
+        statements.push(
+          `${indent}/* ${srcNode.instanceName}.${outPort}${viaNote} -> ${r.node.instanceName}.in */\n` +
+            `${indent}g_${contextTag}_log_req = true;`
+        );
+      }
+    }
+    return { statements, maxDebounceMs };
+  };
 
   // Control / Status Registers
   ctrlRegNodes.forEach((n) => {
@@ -1059,11 +1530,11 @@ export function generateZephyrProject(
     globals.push(`static inline bool logic_not_eval(bool a) { return !a; }`);
   }
   dffNodes.forEach((d) => {
-    const id = sanitizeIdent(d.instanceName.toLowerCase());
+    const id = nodeIdent(d);
     globals.push(`static volatile bool g_${id}_q = ${Number(d.properties.initialState ?? 0) ? 'true' : 'false'};`);
   });
   schmittNodes.forEach((s) => {
-    const id = sanitizeIdent(s.instanceName.toLowerCase());
+    const id = nodeIdent(s);
     globals.push(`static const uint32_t g_${id}_debounce_ms = ${Math.max(1, Number(s.properties.debounceMs ?? 25))}U;`);
   });
 
@@ -1079,15 +1550,153 @@ export function generateZephyrProject(
     );
   }
 
-  // USB Device Stack enable
+  // USB Device Stack enable (explicitly noting Shell binding when USB_CDC -> Shell is wired)
   if (usesUsb || usesUsbShell) {
+    const usbShellNote = usbWiredToShell || usesUsbShell
+      ? `    /* USB_CDC.cdc -> Shell_USB.io: DeviceTree routes zephyr,console & zephyr,shell-uart to &cdc_acm_uart0 */\n`
+      : '';
     initCode.push(
-      `    if (usb_enable(NULL) != 0) {\n        LOG_ERR("Failed to enable USB device stack");\n    } else {\n        LOG_INF("USB-C device stack enabled");\n    }`
+      `${usbShellNote}    if (usb_enable(NULL) != 0) {\n        LOG_ERR("Failed to enable USB device stack");\n    } else {\n        LOG_INF("USB-C device stack enabled (cdc_acm_uart0)");\n    }`
     );
   }
 
-  // Buttons & ISR
-  if (btnEntries.length > 0) {
+  // GPIO LEDs — declared BEFORE button/timer ISRs so callbacks can reference &g_<led_id> directly!
+  ledNodes.forEach((l) => {
+    const id = nodeIdent(l);
+    const hasDriverWire = getInSources(l.id, 'in').length > 0;
+    globals.push(`static const struct gpio_dt_spec g_${id} = GPIO_DT_SPEC_GET(DT_NODELABEL(${id}), gpios);`);
+    initCode.push(
+      `    if (gpio_is_ready_dt(&g_${id})) {\n        gpio_pin_configure_dt(&g_${id}, GPIO_OUTPUT_INACTIVE);\n    }`
+    );
+    if (!hasDriverWire && Number(l.properties.blinkMs ?? 0) > 0) {
+      pushLoopLine(
+        l.id,
+        `        /* ${l.instanceName}.in is unwired — free-running fallback toggle */\n        gpio_pin_toggle_dt(&g_${id});`
+      );
+    }
+  });
+  // Frame-polled GPIO pin terminals (declared explicitly 1:1 for Execution Region chains)
+  const declaredFramePinGlobals = new Set<string>();
+  for (const p of pinNodes) {
+    if (!framePolledPinIds.has(p.id)) continue;
+    const id = nodeIdent(p);
+    if (declaredFramePinGlobals.has(id)) continue;
+    declaredFramePinGlobals.add(id);
+    globals.push(`static const struct gpio_dt_spec g_${id} = GPIO_DT_SPEC_GET(DT_NODELABEL(${id}), gpios);`);
+    const isOut = frameOutputPins.has(p.id);
+    initCode.push(
+      `    if (gpio_is_ready_dt(&g_${id})) {\n        gpio_pin_configure_dt(&g_${id}, ${isOut ? 'GPIO_OUTPUT_INACTIVE' : 'GPIO_INPUT'});\n    }`
+    );
+  }
+  // Standalone LED Pin terminal when no gpio_led, pwm, or frame-polled pin is present
+  if (ledNodes.length === 0 && pwmNodes.length === 0 && ledEntries.length > 0 && frameOutputPins.size === 0) {
+    globals.push(`static const struct gpio_dt_spec g_led0 = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);`);
+    initCode.push(`    if (gpio_is_ready_dt(&g_led0)) {\n        gpio_pin_configure_dt(&g_led0, GPIO_OUTPUT_ACTIVE);\n    }`);
+  }
+
+  // Deferred workqueues, threads, watchdog & SMF flags declared BEFORE ISRs/timer callbacks
+  kWorkNodes.forEach((w) => {
+    const id = nodeIdent(w);
+    globals.push(
+      `static void ${id}_handler(struct k_work *work) {\n    ARG_UNUSED(work);\n    LOG_DBG("${w.instanceName} executed");\n}\nK_WORK_DEFINE(g_${id}, ${id}_handler);`
+    );
+  });
+  kThreadNodes.forEach((t) => {
+    const id = nodeIdent(t);
+    const stack = Number(t.properties.stackSize ?? 1024);
+    const prio = Number(t.properties.priority ?? 7);
+    const loopMs = Number(t.properties.loopMs ?? 100);
+    const isTriggered = thrEvtFlagNodes.has(t.id);
+    if (isTriggered) {
+      globals.push(`static volatile bool g_${id}_evt = false;`);
+    }
+    const body = isTriggered
+      ? `        if (g_${id}_evt) {\n            g_${id}_evt = false;\n            LOG_DBG("${t.instanceName} woken by wired event");\n        }\n        k_msleep(${loopMs});`
+      : `        k_msleep(${loopMs});`;
+    globals.push(
+      `static void ${id}_entry(void *a, void *b, void *c) {\n    ARG_UNUSED(a); ARG_UNUSED(b); ARG_UNUSED(c);\n    while (true) {\n${body}\n    }\n}\nK_THREAD_DEFINE(g_${id}, ${stack}, ${id}_entry, NULL, NULL, NULL, ${prio}, 0, 0);`
+    );
+  });
+
+  // Declare ISR-safe request flags BEFORE callbacks
+  for (const uid of uartSendFlagNodes) {
+    const u = nodeById.get(uid);
+    if (u) globals.push(`static volatile bool g_${nodeIdent(u)}_send_req = false;`);
+  }
+  for (const aid of adcSocFlagNodes) {
+    const a = nodeById.get(aid);
+    if (a) globals.push(`static volatile bool g_${nodeIdent(a)}_soc_req = false;`);
+  }
+  for (const wid of wdtFeedFlagNodes) {
+    const w = nodeById.get(wid);
+    if (w) globals.push(`static volatile bool g_${nodeIdent(w)}_feed_req = false;`);
+  }
+  for (const sid of smfEvtFlagNodes) {
+    const s = nodeById.get(sid);
+    if (s) globals.push(`static volatile bool g_${nodeIdent(s)}_evt_req = false;`);
+  }
+  for (const bid of buzTrigFlagNodes) {
+    const b = nodeById.get(bid);
+    if (b) globals.push(`static volatile bool g_${nodeIdent(b)}_beep_req = false;`);
+  }
+  for (const tid of timerLogFlagNodes) {
+    const t = nodeById.get(tid);
+    if (t) globals.push(`static volatile bool g_${nodeIdent(t)}_log_req = false;`);
+  }
+  for (const bid of btnLogFlagNodes) {
+    const b = nodeById.get(bid);
+    if (b) globals.push(`static volatile bool g_${nodeIdent(b)}_log_req = false;`);
+  }
+
+  // Push Buttons & ISRs — strictly 1:1 with wired targets and Schmitt debounce
+  if (btnNodes.length > 0) {
+    btnNodes.forEach((b) => {
+      const id = nodeIdent(b);
+      const { statements, maxDebounceMs } = buildEventActionLines(b, 'irq', '    ', id);
+      const debounceGuard =
+        maxDebounceMs !== null
+          ? `    int64_t now_ms = k_uptime_get();\n    if ((now_ms - g_${id}_last_ms) < ${maxDebounceMs}LL) {\n        return;\n    }\n    g_${id}_last_ms = now_ms;\n`
+          : '';
+      const lastMsDecl = maxDebounceMs !== null ? `static volatile int64_t g_${id}_last_ms = 0;\n` : '';
+      const statusBit = statusRegNodes[0] ? `    g_${sanitizeIdent(statusRegNodes[0].instanceName)} |= (1U << 0);\n` : '';
+      const actionBody =
+        statements.length > 0
+          ? statements.join('\n') + '\n'
+          : `    /* ${b.instanceName}.irq is not wired to any target block */\n`;
+
+      globals.push(
+        `static const struct gpio_dt_spec g_${id} = GPIO_DT_SPEC_GET(DT_NODELABEL(${id}), gpios);\n` +
+          `static struct gpio_callback g_${id}_cb;\n` +
+          `static volatile uint32_t g_${id}_events = 0;\n` +
+          lastMsDecl +
+          `static void ${id}_isr(const struct device *dev, struct gpio_callback *cb, uint32_t pins) {\n` +
+          `    ARG_UNUSED(dev); ARG_UNUSED(cb); ARG_UNUSED(pins);\n` +
+          debounceGuard +
+          `    g_${id}_events++;\n` +
+          statusBit +
+          actionBody +
+          `}`
+      );
+      initCode.push(
+        `    if (gpio_is_ready_dt(&g_${id})) {\n` +
+          `        gpio_pin_configure_dt(&g_${id}, GPIO_INPUT);\n` +
+          `        gpio_pin_interrupt_configure_dt(&g_${id}, GPIO_INT_EDGE_TO_ACTIVE);\n` +
+          `        gpio_init_callback(&g_${id}_cb, ${id}_isr, BIT(g_${id}.pin));\n` +
+          `        gpio_add_callback(g_${id}.port, &g_${id}_cb);\n` +
+          `        LOG_INF("${b.instanceName} ISR ready on pin %u", g_${id}.pin);\n` +
+          `    } else {\n` +
+          `        LOG_ERR("${b.instanceName} GPIO device not ready");\n` +
+          `    }`
+      );
+      if (btnLogFlagNodes.has(b.id) && hasLogger) {
+        pushLoopLine(
+          b.id,
+          `        if (g_${id}_log_req) {\n            g_${id}_log_req = false;\n            LOG_INF("${b.instanceName} triggered (count=%u)", g_${id}_events);\n        }`
+        );
+      }
+    });
+  } else if (btnEntries.length > 0 && frameInputPins.size === 0) {
+    // Standalone button pin terminal fallback
     globals.push(
       `static const struct gpio_dt_spec g_sw0 = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);`,
       `static struct gpio_callback g_sw0_cb;`,
@@ -1099,16 +1708,9 @@ export function generateZephyrProject(
     );
   }
 
-  // GPIO LEDs
-  if (ledNodes.length > 0 && pwmNodes.length === 0) {
-    globals.push(`static const struct gpio_dt_spec g_led0 = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);`);
-    initCode.push(`    if (gpio_is_ready_dt(&g_led0)) {\n        gpio_pin_configure_dt(&g_led0, GPIO_OUTPUT_ACTIVE);\n    }`);
-    loopCode.push(`        gpio_pin_toggle_dt(&g_led0);`);
-  }
-
   // PWM outputs
   pwmNodes.forEach((p, idx) => {
-    const id = sanitizeIdent(p.instanceName.toLowerCase());
+    const id = nodeIdent(p);
     const freqHz = Math.max(1, Number(p.properties.frequencyHz ?? 10000));
     const periodNs = Math.round(1_000_000_000 / freqHz);
     const duty = Math.max(0, Math.min(100, Number(p.properties.dutyCyclePercent ?? 50)));
@@ -1118,13 +1720,13 @@ export function generateZephyrProject(
       `    if (pwm_is_ready_dt(&g_${id})) {\n        int rc = pwm_set_dt(&g_${id}, ${periodNs}U, ${pulseNs}U);\n        if (rc < 0) LOG_ERR("${p.instanceName} set failed: %d", rc);\n        else LOG_INF("${p.instanceName} active: ${freqHz} Hz, ${duty}%% duty");\n    } else {\n        LOG_ERR("${p.instanceName} device not ready");\n    }`
     );
     if (idx === 0 && statusRegNodes.length > 0) {
-      loopCode.push(`        /* ${p.instanceName} -> ${statusRegNodes[0].instanceName} feedback monitored */`);
+      pushLoopLine(p.id, `        /* ${p.instanceName} -> ${statusRegNodes[0].instanceName} feedback monitored */`);
     }
   });
 
   // Servo outputs
   servoNodes.forEach((s) => {
-    const id = sanitizeIdent(s.instanceName.toLowerCase());
+    const id = nodeIdent(s);
     const freqHz = Math.max(1, Number(s.properties.frequencyHz ?? 50));
     const periodNs = Math.round(1_000_000_000 / freqHz);
     const minUs = Number(s.properties.minPulseUs ?? 1000);
@@ -1137,21 +1739,28 @@ export function generateZephyrProject(
     );
   });
 
-  // Piezo Buzzer (PWM)
+  // Piezo Buzzer (PWM) — plays on wired trigger if connected, else single boot chime
   buzzerNodes.forEach((b) => {
-    const id = sanitizeIdent(b.instanceName.toLowerCase());
+    const id = nodeIdent(b);
     const freqHz = Math.max(20, Number(b.properties.frequencyHz ?? 2000));
     const periodNs = Math.round(1_000_000_000 / freqHz);
     const dur = Math.max(10, Number(b.properties.durationMs ?? 120));
     globals.push(`static const struct pwm_dt_spec g_${id} = PWM_DT_SPEC_GET(DT_NODELABEL(${id}));`);
-    initCode.push(
-      `    if (pwm_is_ready_dt(&g_${id})) {\n        pwm_set_dt(&g_${id}, ${periodNs}U, ${Math.round(periodNs / 2)}U);\n        k_msleep(${dur});\n        pwm_set_dt(&g_${id}, 0U, 0U);\n    }`
-    );
+    if (buzTrigFlagNodes.has(b.id)) {
+      initCode.push(`    /* ${b.instanceName}.trig wired — beep plays when trigger fires */`);
+      loopCode.push(
+        `        if (g_${id}_beep_req && pwm_is_ready_dt(&g_${id})) {\n            g_${id}_beep_req = false;\n            pwm_set_dt(&g_${id}, ${periodNs}U, ${Math.round(periodNs / 2)}U);\n            k_msleep(${dur});\n            pwm_set_dt(&g_${id}, 0U, 0U);\n        }`
+      );
+    } else {
+      initCode.push(
+        `    if (pwm_is_ready_dt(&g_${id})) {\n        pwm_set_dt(&g_${id}, ${periodNs}U, ${Math.round(periodNs / 2)}U);\n        k_msleep(${dur});\n        pwm_set_dt(&g_${id}, 0U, 0U);\n    }`
+      );
+    }
   });
 
   // WS2812 RGB Strip
   ws2812Nodes.forEach((w) => {
-    const id = sanitizeIdent(w.instanceName.toLowerCase());
+    const id = nodeIdent(w);
     const len = Math.max(1, Number(w.properties.chainLength ?? 8));
     globals.push(`static struct led_rgb g_${id}_pixels[${len}];`);
     initCode.push(
@@ -1159,19 +1768,38 @@ export function generateZephyrProject(
     );
   });
 
-  // UART
+  // UART — 1:1 with editable txMessage (sent on wired .send) & wired .tx_data sinks
   uartNodes.forEach((u) => {
     const dev = sanitizeIdent(String(u.properties.zephyrDevice ?? 'uart0'));
+    const uid = nodeIdent(u);
     initCode.push(
       `    const struct device *${dev}_dev = DEVICE_DT_GET(DT_NODELABEL(${dev}));\n    if (device_is_ready(${dev}_dev)) {\n        LOG_INF("${u.instanceName} (${dev}) ready @ ${Number(u.properties.baudRate ?? 115200)} bps");\n    } else {\n        LOG_ERR("${u.instanceName} (${dev}) not ready");\n    }`
     );
+    if (uartSendFlagNodes.has(u.id)) {
+      const rawMsg = String(u.properties.txMessage ?? 'Hello from nRF52840 ProMicro!');
+      const normalizedMsg = rawMsg.endsWith('\n') ? rawMsg : `${rawMsg}\r\n`;
+      globals.push(`static const char g_${uid}_msg[] = "${escapeCString(normalizedMsg)}";`);
+      loopCode.push(
+        `        /* Serviced when a wired timer/button triggers ${u.instanceName}.send */\n` +
+          `        if (g_${uid}_send_req) {\n` +
+          `            g_${uid}_send_req = false;\n` +
+          `            uart_write_str(${dev}_dev, g_${uid}_msg);\n` +
+          `        }`
+      );
+    }
+    const txOutLinks = getOutTargets(u.id, 'tx');
+    for (const lnk of txOutLinks) {
+      if (lnk.toNode.type === 'ble_nus') {
+        initCode.push(`    /* Wire ${u.instanceName}.tx -> ${lnk.toNode.instanceName}.tx BLE UART bridge active */`);
+      } else if (lnk.toNode.type === 'shell') {
+        initCode.push(`    /* Wire ${u.instanceName}.tx -> ${lnk.toNode.instanceName}.io UART Shell console active */`);
+      }
+    }
   });
 
   // USB HID Keyboard
   if (usbHidNodes.length > 0) {
-    globals.push(
-      `static const uint8_t g_hid_report_desc[] = HID_KEYBOARD_REPORT_DESC();`
-    );
+    globals.push(`static const uint8_t g_hid_report_desc[] = HID_KEYBOARD_REPORT_DESC();`);
     initCode.push(
       `    const struct device *hid_dev = device_get_binding("HID_0");\n    if (hid_dev != NULL) {\n        usb_hid_register_device(hid_dev, g_hid_report_desc, sizeof(g_hid_report_desc), NULL);\n        usb_hid_init(hid_dev);\n        LOG_INF("USB HID (${String(usbHidNodes[0].properties.deviceClass ?? 'Keyboard')}) initialized");\n    }`
     );
@@ -1193,21 +1821,31 @@ export function generateZephyrProject(
     );
   });
 
-  // QDEC
+  // QDEC — forwards rotation strictly to wired .rotation sinks (no hidden LOG_DBG)
   qdecNodes.forEach((q) => {
     const dev = sanitizeIdent(String(q.properties.zephyrDevice ?? 'qdec0'));
     initCode.push(
       `    const struct device *${dev}_dev = DEVICE_DT_GET(DT_NODELABEL(${dev}));\n    if (device_is_ready(${dev}_dev)) {\n        LOG_INF("${q.instanceName} (${dev}) ready (%u steps/rev)", ${Number(q.properties.stepsPerRev ?? 24)}U);\n    }`
     );
-    loopCode.push(
-      `        if (device_is_ready(${dev}_dev)) {\n            struct sensor_value qv;\n            if (sensor_sample_fetch(${dev}_dev) == 0 && sensor_channel_get(${dev}_dev, SENSOR_CHAN_ROTATION, &qv) == 0) {\n                LOG_DBG("${q.instanceName} rotation=%d", qv.val1);\n            }\n        }`
+    const fwd = emitDataForwarding(q, 'rotation', 'qv.val1', '%d', q.instanceName, '                ');
+    const hasRealSink = getOutTargets(q.id, 'rotation').some(
+      (l) => l.toNode.type !== 'pin' && l.toNode.type !== 'vref_gnd'
     );
+    if (hasRealSink) {
+      pushLoopLine(
+        q.id,
+        `        if (device_is_ready(${dev}_dev)) {\n            struct sensor_value qv;\n            if (sensor_sample_fetch(${dev}_dev) == 0 && sensor_channel_get(${dev}_dev, SENSOR_CHAN_ROTATION, &qv) == 0) {\n${fwd.join('\n')}\n            }\n        }`
+      );
+    } else {
+      pushLoopLine(q.id, `        /* ${q.instanceName}.rotation not wired to UART / Logger / BLE sink */`);
+    }
   });
 
-  // SAADC channels (both adc + battery_mon wired to zephyr,user io-channels!)
+  // SAADC channels — triggered strictly by .soc wire if connected, forwarded strictly to .sample sinks
   adcNodes.forEach((a, idx) => {
-    const id = sanitizeIdent(a.instanceName.toLowerCase());
+    const id = nodeIdent(a);
     const res = Number(a.properties.resolutionBits ?? 12);
+    const isSocTriggered = adcSocFlagNodes.has(a.id);
     globals.push(
       `static const struct adc_dt_spec g_${id} = ADC_DT_SPEC_GET_BY_IDX(DT_PATH(zephyr_user), ${idx});`,
       `static int16_t g_${id}_raw = 0;`
@@ -1215,13 +1853,35 @@ export function generateZephyrProject(
     initCode.push(
       `    if (adc_is_ready_dt(&g_${id})) {\n        int rc = adc_channel_setup_dt(&g_${id});\n        LOG_INF("${a.instanceName} SAADC ready (${res}-bit, rc=%d)", rc);\n    } else {\n        LOG_ERR("${a.instanceName} SAADC not ready");\n    }`
     );
-    loopCode.push(
-      `        if (adc_is_ready_dt(&g_${id})) {\n            struct adc_sequence seq = { .buffer = &g_${id}_raw, .buffer_size = sizeof(g_${id}_raw) };\n            adc_sequence_init_dt(&g_${id}, &seq);\n            if (adc_read_dt(&g_${id}, &seq) == 0) {\n                LOG_DBG("adc=%d", g_${id}_raw);\n            }\n        }`
-    );
+    const innerIndent = isSocTriggered ? '                    ' : '                ';
+    const fwd = emitDataForwarding(a, 'sample', `g_${id}_raw`, '%d', a.instanceName, innerIndent);
+    const readBlock =
+      `${isSocTriggered ? '            ' : '        '}if (adc_is_ready_dt(&g_${id})) {\n` +
+      `${isSocTriggered ? '                ' : '            '}struct adc_sequence seq = { .buffer = &g_${id}_raw, .buffer_size = sizeof(g_${id}_raw) };\n` +
+      `${isSocTriggered ? '                ' : '            '}adc_sequence_init_dt(&g_${id}, &seq);\n` +
+      `${isSocTriggered ? '                ' : '            '}if (adc_read_dt(&g_${id}, &seq) == 0) {\n` +
+      `${fwd.join('\n')}\n` +
+      `${isSocTriggered ? '                ' : '            '}}\n` +
+      `${isSocTriggered ? '            ' : '        '}}`;
+
+    if (isSocTriggered) {
+      pushLoopLine(
+        a.id,
+        `        /* Triggered strictly by wired ${a.instanceName}.soc */\n` +
+          `        if (g_${id}_soc_req) {\n` +
+          `            g_${id}_soc_req = false;\n` +
+          `${readBlock}\n` +
+          `        }`
+      );
+    } else {
+      pushLoopLine(a.id, readBlock);
+    }
   });
+
+  // Battery Monitor SAADC — computes LiPo % and forwards strictly to wired .mv sinks (ble_bas, uart, logger, etc.)
   batteryNodes.forEach((b, idx) => {
     const ioIdx = adcNodes.length + idx;
-    const id = sanitizeIdent(b.instanceName.toLowerCase());
+    const id = nodeIdent(b);
     const ratio = Number(b.properties.dividerRatio ?? 2.0);
     globals.push(
       `static const struct adc_dt_spec g_${id} = ADC_DT_SPEC_GET_BY_IDX(DT_PATH(zephyr_user), ${ioIdx});`,
@@ -1230,6 +1890,28 @@ export function generateZephyrProject(
     initCode.push(
       `    if (adc_is_ready_dt(&g_${id})) {\n        adc_channel_setup_dt(&g_${id});\n        LOG_INF("${b.instanceName} LiPo SAADC divider=%.2f ready", ${ratio.toFixed(2)});\n    }`
     );
+    const targets = getOutTargets(b.id, 'mv').filter(
+      (l) => l.toNode.type !== 'pin' && l.toNode.type !== 'vref_gnd'
+    );
+    if (targets.length > 0) {
+      const fwd = emitDataForwarding(b, 'mv', `${id}_pct`, '%d%%', b.instanceName, '                ');
+      pushLoopLine(
+        b.id,
+        `        if (adc_is_ready_dt(&g_${id})) {\n` +
+          `            struct adc_sequence seq = { .buffer = &g_${id}_raw, .buffer_size = sizeof(g_${id}_raw) };\n` +
+          `            adc_sequence_init_dt(&g_${id}, &seq);\n` +
+          `            if (adc_read_dt(&g_${id}, &seq) == 0) {\n` +
+          `                int32_t mv = g_${id}_raw;\n` +
+          `                adc_raw_to_millivolts_dt(&g_${id}, &mv);\n` +
+          `                int32_t vbat_mv = static_cast<int32_t>(mv * ${ratio.toFixed(2)}f);\n` +
+          `                int ${id}_pct = (vbat_mv <= 3300) ? 0 : (vbat_mv >= 4200 ? 100 : (vbat_mv - 3300) / 9);\n` +
+          `${fwd.join('\n')}\n` +
+          `            }\n` +
+          `        }`
+      );
+    } else {
+      pushLoopLine(b.id, `        /* ${b.instanceName}.mV not wired to BLE BAS / UART / Logger sink */`);
+    }
   });
 
   // Analog Comparator (COMP)
@@ -1237,6 +1919,17 @@ export function generateZephyrProject(
     initCode.push(
       `    const struct device *comp_dev = DEVICE_DT_GET(DT_NODELABEL(comp));\n    if (device_is_ready(comp_dev)) {\n        comparator_set_trigger(comp_dev, COMPARATOR_TRIGGER_RISING_EDGE);\n        LOG_INF("COMP ready on ${String(compNodes[0].properties.gpioPin ?? 'P0.31')}");\n    }`
     );
+    compNodes.forEach((c) => {
+      const { statements } = buildEventActionLines(c, 'out', '    ', nodeIdent(c));
+      if (statements.length > 0) {
+        globals.push(
+          `static void ${nodeIdent(c)}_evt_cb(const struct device *dev, void *user_data) {\n    ARG_UNUSED(dev); ARG_UNUSED(user_data);\n${statements.join('\n')}\n}`
+        );
+        initCode.push(
+          `    if (device_is_ready(comp_dev)) {\n        comparator_set_event_callback(comp_dev, ${nodeIdent(c)}_evt_cb, NULL);\n    }`
+        );
+      }
+    });
   }
 
   // PDM Microphone
@@ -1269,24 +1962,52 @@ export function generateZephyrProject(
     );
   });
 
-  // Die Temperature Sensor
-  if (tempNodes.length > 0) {
+  // Die Temperature Sensor — forwards strictly to wired .sample sinks (no hidden LOG_INF)
+  tempNodes.forEach((tn) => {
     initCode.push(
-      `    const struct device *temp_dev = DEVICE_DT_GET_ANY(nordic_nrf_temp);\n    if (temp_dev && device_is_ready(temp_dev)) {\n        LOG_INF("Die temperature sensor ready");\n    }`
+      `    const struct device *temp_dev = DEVICE_DT_GET_ANY(nordic_nrf_temp);\n    if (temp_dev && device_is_ready(temp_dev)) {\n        LOG_INF("${tn.instanceName} die temperature sensor ready");\n    }`
     );
-    loopCode.push(
-      `        if (temp_dev && device_is_ready(temp_dev)) {\n            struct sensor_value t;\n            if (sensor_sample_fetch(temp_dev) == 0 && sensor_channel_get(temp_dev, SENSOR_CHAN_DIE_TEMP, &t) == 0) {\n                LOG_INF("temp=%d.%02d", t.val1, t.val2 / 10000);\n            }\n        }`
+    const hasRealSink = getOutTargets(tn.id, 'sample').some(
+      (l) => l.toNode.type !== 'pin' && l.toNode.type !== 'vref_gnd'
     );
-  }
+    if (hasRealSink) {
+      const fwd = emitDataForwarding(
+        tn,
+        'sample',
+        't.val1',
+        '%d.%02d',
+        tn.instanceName,
+        '                ',
+        't.val2 / 10000'
+      );
+      pushLoopLine(
+        tn.id,
+        `        if (temp_dev && device_is_ready(temp_dev)) {\n            struct sensor_value t;\n            if (sensor_sample_fetch(temp_dev) == 0 && sensor_channel_get(temp_dev, SENSOR_CHAN_DIE_TEMP, &t) == 0) {\n${fwd.join('\n')}\n            }\n        }`
+      );
+    } else {
+      pushLoopLine(tn.id, `        /* ${tn.instanceName}.sample not wired to UART / Logger / BLE sink */`);
+    }
+  });
 
-  // Watchdog
+  // Watchdog — feeds strictly on wired .feed trigger if connected
   wdtNodes.forEach((w) => {
+    const wid = nodeIdent(w);
     const timeoutMs = Number(w.properties.timeoutMs ?? 5000);
     globals.push(`static int g_wdt_channel = -1;`);
     initCode.push(
       `    const struct device *wdt_dev = DEVICE_DT_GET(DT_NODELABEL(wdt0));\n    if (device_is_ready(wdt_dev)) {\n        struct wdt_timeout_cfg wdt_cfg = { .window = { .min = 0U, .max = ${timeoutMs}U }, .callback = NULL, .flags = WDT_FLAG_RESET_SOC };\n        g_wdt_channel = wdt_install_timeout(wdt_dev, &wdt_cfg);\n        if (g_wdt_channel >= 0) wdt_setup(wdt_dev, ${w.properties.pauseInSleep ? 'WDT_OPT_PAUSE_IN_SLEEP' : '0'});\n        LOG_INF("${w.instanceName} armed (${timeoutMs} ms)");\n    }`
     );
-    loopCode.push(`        if (g_wdt_channel >= 0) wdt_feed(wdt_dev, g_wdt_channel);`);
+    if (wdtFeedFlagNodes.has(w.id)) {
+      pushLoopLine(
+        w.id,
+        `        if (g_${wid}_feed_req && g_wdt_channel >= 0) {\n            g_${wid}_feed_req = false;\n            wdt_feed(wdt_dev, g_wdt_channel);\n        }`
+      );
+    } else {
+      pushLoopLine(
+        w.id,
+        `        /* ${w.instanceName}.feed unwired — free-running safety feed */\n        if (g_wdt_channel >= 0) wdt_feed(wdt_dev, g_wdt_channel);`
+      );
+    }
   });
 
   // Power-Fail Comparator (POF)
@@ -1363,11 +2084,16 @@ export function generateZephyrProject(
     );
   }
 
-  // NFC-A Tag (P0.09/P0.10)
+  // NFC-A Tag (P0.09/P0.10) — executes wired .evt actions on NFC_T2T_EVENT_FIELD_ON
   if (nfctNodes.length > 0) {
-    const url = String(nfctNodes[0].properties.urlPayload ?? 'https://zephyrproject.org');
+    const url = escapeCString(String(nfctNodes[0].properties.urlPayload ?? 'https://zephyrproject.org'));
+    const { statements } = buildEventActionLines(nfctNodes[0], 'evt', '        ', nodeIdent(nfctNodes[0]));
+    const fieldOnBody =
+      statements.length > 0
+        ? `    if (evt == NFC_T2T_EVENT_FIELD_ON) {\n${statements.join('\n')}\n    }\n`
+        : '';
     globals.push(
-      `static uint8_t g_ndef_msg_buf[128];\nstatic void nfc_callback(void *ctx, nfc_t2t_event_t evt, const uint8_t *data, size_t len) {\n    ARG_UNUSED(ctx); ARG_UNUSED(evt); ARG_UNUSED(data); ARG_UNUSED(len);\n}`
+      `static uint8_t g_ndef_msg_buf[128];\nstatic void nfc_callback(void *ctx, nfc_t2t_event_t evt, const uint8_t *data, size_t len) {\n    ARG_UNUSED(ctx); ARG_UNUSED(evt); ARG_UNUSED(data); ARG_UNUSED(len);\n${fieldOnBody}}`
     );
     initCode.push(
       `    uint32_t ndef_len = sizeof(g_ndef_msg_buf);\n    if (nfc_t2t_setup(nfc_callback, NULL) == 0 &&\n        nfc_ndef_uri_msg_encode(NFC_URI_NONE, (const uint8_t *)"${url}", sizeof("${url}") - 1, g_ndef_msg_buf, &ndef_len) == 0) {\n        nfc_t2t_payload_set(g_ndef_msg_buf, ndef_len);\n        nfc_t2t_emulation_start();\n        LOG_INF("NFC-A tag active (P0.09/P0.10)");\n    }`
@@ -1391,7 +2117,7 @@ export function generateZephyrProject(
   // Shell custom status command
   if (shellNodes.length > 0) {
     globals.push(
-      `static int cmd_studio_status(const struct shell *sh, size_t argc, char **argv) {\n    ARG_UNUSED(argc); ARG_UNUSED(argv);\n    shell_print(sh, "${projectName} on nRF52840 ProMicro | blocks=${nodes.length} pins=${pinMappings.length} drc_errors=${drcErrors.length}");\n    return 0;\n}\nSHELL_CMD_REGISTER(status, NULL, "Print Zephyr Creator Studio firmware status", cmd_studio_status);`
+      `static int cmd_studio_status(const struct shell *sh, size_t argc, char **argv) {\n    ARG_UNUSED(argc); ARG_UNUSED(argv);\n    shell_print(sh, "${escapeCString(projectName)} on nRF52840 ProMicro | blocks=${nodes.length} pins=${pinMappings.length} drc_errors=${drcErrors.length}");\n    return 0;\n}\nSHELL_CMD_REGISTER(status, NULL, "Print Zephyr Creator Studio firmware status", cmd_studio_status);`
     );
   }
 
@@ -1409,40 +2135,164 @@ export function generateZephyrProject(
     );
   });
   smfNodes.forEach((s) => {
-    const id = sanitizeIdent(s.instanceName.toLowerCase());
+    const id = nodeIdent(s);
     globals.push(
       `enum ${id}_state { ${id.toUpperCase()}_IDLE, ${id.toUpperCase()}_ACTIVE };\nstatic struct smf_ctx g_${id}_ctx;\nstatic void ${id}_idle_run(void *o) { ARG_UNUSED(o); }\nstatic const struct smf_state ${id}_states[] = {\n    [${id.toUpperCase()}_IDLE] = SMF_CREATE_STATE(NULL, ${id}_idle_run, NULL),\n    [${id.toUpperCase()}_ACTIVE] = SMF_CREATE_STATE(NULL, ${id}_idle_run, NULL),\n};`
     );
     initCode.push(`    smf_set_initial(&g_${id}_ctx, &${id}_states[${id.toUpperCase()}_IDLE]);`);
-    loopCode.push(`        smf_run_state(&g_${id}_ctx);`);
+    if (smfEvtFlagNodes.has(s.id)) {
+      pushLoopLine(
+        s.id,
+        `        if (g_${id}_evt_req) {\n            g_${id}_evt_req = false;\n            smf_run_state(&g_${id}_ctx);\n        }`
+      );
+    } else {
+      pushLoopLine(s.id, `        smf_run_state(&g_${id}_ctx);`);
+    }
   });
   kMsgqNodes.forEach((m) => {
-    const id = sanitizeIdent(m.instanceName.toLowerCase());
+    const id = nodeIdent(m);
     globals.push(`K_MSGQ_DEFINE(g_${id}, ${Number(m.properties.msgSizeBytes ?? 8)}, ${Number(m.properties.maxMsgs ?? 16)}, 4);`);
   });
   kMutexNodes.forEach((m) => {
-    const id = sanitizeIdent(m.instanceName.toLowerCase());
+    const id = nodeIdent(m);
     globals.push(m.properties.primitive === 'sem' ? `K_SEM_DEFINE(g_${id}, 0, 1);` : `K_MUTEX_DEFINE(g_${id});`);
   });
-  kWorkNodes.forEach((w) => {
-    const id = sanitizeIdent(w.instanceName.toLowerCase());
-    globals.push(`static void ${id}_handler(struct k_work *work) { ARG_UNUSED(work); LOG_DBG("${w.instanceName} executed"); }\nK_WORK_DEFINE(g_${id}, ${id}_handler);`);
-  });
+
+  // Soft Timers (k_timer) — callbacks strictly execute 1:1 wired actions!
   kTimerNodes.forEach((t) => {
-    const id = sanitizeIdent(t.instanceName.toLowerCase());
+    const id = nodeIdent(t);
     const p = Number(t.properties.periodMs ?? 500);
-    globals.push(`static void ${id}_cb(struct k_timer *tmr) { ARG_UNUSED(tmr); }\nK_TIMER_DEFINE(g_${id}, ${id}_cb, NULL);`);
-    initCode.push(`    k_timer_start(&g_${id}, K_MSEC(${Number(t.properties.initialDelayMs ?? p)}), K_MSEC(${p}));`);
-  });
-  kThreadNodes.forEach((t) => {
-    const id = sanitizeIdent(t.instanceName.toLowerCase());
-    const stack = Number(t.properties.stackSize ?? 1024);
-    const prio = Number(t.properties.priority ?? 7);
-    const loopMs = Number(t.properties.loopMs ?? 100);
+    const { statements } = buildEventActionLines(t, 'tick', '    ', id);
+    const cbBody =
+      statements.length > 0
+        ? statements.join('\n')
+        : `    /* ${t.instanceName}.tick is not wired to any target block */`;
     globals.push(
-      `static void ${id}_entry(void *a, void *b, void *c) {\n    ARG_UNUSED(a); ARG_UNUSED(b); ARG_UNUSED(c);\n    while (true) { k_msleep(${loopMs}); }\n}\nK_THREAD_DEFINE(g_${id}, ${stack}, ${id}_entry, NULL, NULL, NULL, ${prio}, 0, 0);`
+      `static void ${id}_cb(struct k_timer *tmr) {\n    ARG_UNUSED(tmr);\n${cbBody}\n}\nK_TIMER_DEFINE(g_${id}, ${id}_cb, NULL);`
     );
+    initCode.push(`    k_timer_start(&g_${id}, K_MSEC(${Number(t.properties.initialDelayMs ?? p)}), K_MSEC(${p}));`);
+    if (timerLogFlagNodes.has(t.id) && hasLogger) {
+      pushLoopLine(
+        t.id,
+        `        if (g_${id}_log_req) {\n            g_${id}_log_req = false;\n            LOG_INF("${t.instanceName} tick");\n        }`
+      );
+    }
   });
+
+  // Synthesize 1:1 combinational pin -> logic gate -> pin/LED polling chains inside Execution Region frames
+  const emitLogicExprForNode = (
+    frameId: string,
+    nodeId: string,
+    indent: string,
+    emittedVars: Map<string, string>,
+    chainLines: string[],
+    visited: Set<string>,
+    namesUsed: string[]
+  ): string | null => {
+    const cached = emittedVars.get(nodeId);
+    if (cached) return cached;
+    if (visited.has(nodeId)) return null;
+    visited.add(nodeId);
+    const n = nodes.find((x) => x.id === nodeId);
+    if (!n) return null;
+    const id = nodeIdent(n);
+
+    if (n.type === 'pin') {
+      const varName = `${id}_val`;
+      chainLines.push(`${indent}const bool ${varName} = (gpio_pin_get_dt(&g_${id}) > 0);`);
+      emittedVars.set(nodeId, varName);
+      namesUsed.push(n.instanceName);
+      return varName;
+    }
+    // Respect strict visual containment: logic gates moved outside this frame are NOT emitted inside it
+    if (getContainingFrame(n)?.id !== frameId) return null;
+    if (n.type === 'gpio_button') {
+      const varName = `${id}_val`;
+      chainLines.push(`${indent}const bool ${varName} = (gpio_pin_get_dt(&g_${id}) > 0);`);
+      emittedVars.set(nodeId, varName);
+      namesUsed.push(n.instanceName);
+      return varName;
+    }
+    if (n.type === 'control_reg') {
+      const varName = `${id}_bit0`;
+      chainLines.push(`${indent}const bool ${varName} = ((g_${sanitizeIdent(n.instanceName)} & 0x01U) != 0U);`);
+      emittedVars.set(nodeId, varName);
+      namesUsed.push(n.instanceName);
+      return varName;
+    }
+    if (n.type === 'not_gate') {
+      const inEdge = edges.find((e) => e.target === nodeId);
+      if (!inEdge) return null;
+      const arg = emitLogicExprForNode(frameId, inEdge.source, indent, emittedVars, chainLines, visited, namesUsed);
+      if (!arg) return null;
+      const varName = `${id}_out`;
+      chainLines.push(`${indent}const bool ${varName} = logic_not_eval(${arg});`);
+      emittedVars.set(nodeId, varName);
+      namesUsed.push(n.instanceName);
+      return varName;
+    }
+    if (n.type === 'and_gate' || n.type === 'or_gate') {
+      const inA = edges.find((e) => e.target === nodeId && e.targetPort === 'a');
+      const inB = edges.find((e) => e.target === nodeId && e.targetPort === 'b');
+      if (!inA || !inB) return null;
+      const argA = emitLogicExprForNode(frameId, inA.source, indent, emittedVars, chainLines, visited, namesUsed);
+      const argB = emitLogicExprForNode(frameId, inB.source, indent, emittedVars, chainLines, visited, namesUsed);
+      if (!argA || !argB) return null;
+      const varName = `${id}_out`;
+      const fn = n.type === 'and_gate' ? 'logic_and_eval' : 'logic_or_eval';
+      chainLines.push(`${indent}const bool ${varName} = ${fn}(${argA}, ${argB});`);
+      emittedVars.set(nodeId, varName);
+      namesUsed.push(n.instanceName);
+      return varName;
+    }
+    if (n.type === 'schmitt') {
+      const inEdge = edges.find((e) => e.target === nodeId);
+      if (!inEdge) return null;
+      const arg = emitLogicExprForNode(frameId, inEdge.source, indent, emittedVars, chainLines, visited, namesUsed);
+      if (arg) namesUsed.push(n.instanceName);
+      return arg;
+    }
+    return null;
+  };
+
+  for (const frame of frameNodes) {
+    const insidePins = pinNodes.filter((p) => getContainingFrame(p)?.id === frame.id && frameOutputPins.has(p.id));
+    const insideLeds = ledNodes.filter((l) => getContainingFrame(l)?.id === frame.id);
+    const emittedVars = new Map<string, string>();
+    const chainLines: string[] = [];
+
+    for (const dst of insidePins) {
+      const inEdge = edges.find((e) => e.target === dst.id);
+      if (!inEdge) continue;
+      const namesUsed: string[] = [];
+      const exprVar = emitLogicExprForNode(frame.id, inEdge.source, '        ', emittedVars, chainLines, new Set<string>([dst.id]), namesUsed);
+      if (!exprVar) continue;
+      const dstId = nodeIdent(dst);
+      namesUsed.push(dst.instanceName);
+      chainLines.unshift(`        /* 1:1 Wire Chain: ${namesUsed.join(' -> ')} */`);
+      chainLines.push(`        gpio_pin_set_dt(&g_${dstId}, ${exprVar} ? 1 : 0);`);
+    }
+
+    for (const led of insideLeds) {
+      const inEdge = edges.find((e) => e.target === led.id && e.targetPort === 'in');
+      if (!inEdge) continue;
+      const src = nodes.find((x) => x.id === inEdge.source);
+      if (!src || !['pin', 'not_gate', 'and_gate', 'or_gate', 'schmitt', 'control_reg'].includes(src.type)) continue;
+      const namesUsed: string[] = [];
+      const exprVar = emitLogicExprForNode(frame.id, inEdge.source, '        ', emittedVars, chainLines, new Set<string>([led.id]), namesUsed);
+      if (!exprVar) continue;
+      const ledId = nodeIdent(led);
+      namesUsed.push(led.instanceName);
+      chainLines.unshift(`        /* 1:1 Wire Chain: ${namesUsed.join(' -> ')} */`);
+      chainLines.push(`        gpio_pin_set_dt(&g_${ledId}, ${exprVar} ? 1 : 0);`);
+    }
+
+    if (chainLines.length > 0) {
+      const list = frameLoopLines.get(frame.id) ?? [];
+      list.unshift(chainLines.join('\n'));
+      frameLoopLines.set(frame.id, list);
+    }
+  }
 
   const netlistComments = edges.map(
     (e) => ` *   ${e.source}.${e.sourcePort} -> ${e.target}.${e.targetPort} (${e.signalType})`
@@ -1467,6 +2317,50 @@ export function generateZephyrProject(
   const finalInit = initCode.map(stripLogCalls).filter((s) => s.trim().length > 0);
   const finalLoop = loopCode.map(stripLogCalls).filter((s) => s.trim().length > 0);
 
+  const reindent = (block: string, spaces: number) => {
+    const lines = block.split('\n');
+    const nonEmpty = lines.filter((l) => l.trim().length > 0);
+    const minIndent = nonEmpty.reduce((min, l) => {
+      const m = l.match(/^ */);
+      return Math.min(min, m ? m[0].length : 0);
+    }, Infinity);
+    const base = Number.isFinite(minIndent) ? minIndent : 0;
+    return lines
+      .map((line) => (line.trim().length === 0 ? '' : `${' '.repeat(spaces)}${line.slice(base)}`))
+      .join('\n');
+  };
+
+  const formatFrameBody = (frame: SchematicNode, bodyIndent: number): string => {
+    const rawItems = (frameLoopLines.get(frame.id) ?? []).map(stripLogCalls).filter((s) => s.trim().length > 0);
+    if (rawItems.length === 0) {
+      return `${' '.repeat(bodyIndent)}/* No runnable blocks placed inside ${frame.instanceName} */`;
+    }
+    return rawItems.map((b) => reindent(b, bodyIndent)).join('\n');
+  };
+
+  const renderCondFrameBlock = (frame: SchematicNode, indentSpaces: number): string => {
+    const ind = ' '.repeat(indentSpaces);
+    const fid = nodeIdent(frame);
+    const cond = sanitizeLoopCondition(String(frame.properties.condition ?? 'g_loop_active'));
+    const delayMs = Math.max(1, Number(frame.properties.delayMs ?? 50));
+    const maxIter = Math.max(0, Number(frame.properties.maxIterations ?? 0));
+    const iterDecl = maxIter > 0 ? `${ind}uint32_t ${fid}_iter = 0U;\n` : '';
+    const whileCond = maxIter > 0 ? `(${cond}) && (${fid}_iter++ < ${maxIter}U)` : cond;
+    const body = formatFrameBody(frame, indentSpaces + 4);
+    return (
+      `${ind}/* Execution Region: ${frame.instanceName} (WHILE conditional) */\n` +
+      iterDecl +
+      `${ind}while (${whileCond}) {\n` +
+      `${body}\n` +
+      `${ind}    k_msleep(${delayMs});\n` +
+      `${ind}}`
+    );
+  };
+
+  const foreverFrames = frameNodes.filter((f) => !isConditionalFrame(f));
+  const condFrames = frameNodes.filter((f) => isConditionalFrame(f));
+  const topLevelCondFrames = condFrames.filter((cf) => !foreverFrames.some((ff) => isNodeInsideFrame(cf, ff)));
+
   const logLevelMacroMap = ['LOG_LEVEL_NONE', 'LOG_LEVEL_ERR', 'LOG_LEVEL_WRN', 'LOG_LEVEL_INF', 'LOG_LEVEL_DBG'];
   const logLevelMacro = logLevelMacroMap[logLevel] ?? 'LOG_LEVEL_INF';
   const logRegisterLine = hasLogger
@@ -1475,13 +2369,54 @@ export function generateZephyrProject(
   const bootLogLine = hasLogger
     ? `    LOG_INF("Booting ${projectName} on nRF52840 ProMicro (%zu blocks, %zu pins)", ${nodes.length}U, ${pinMappings.length}U);\n\n`
     : '';
+  const btnEventCounterExpr =
+    btnNodes.length > 0
+      ? `g_${nodeIdent(btnNodes[0])}_events`
+      : btnEntries.length > 0
+      ? 'g_button_events'
+      : '0U';
   const statusRegLoopLine = statusRegNodes[0]
     ? `        if (g_${sanitizeIdent(statusRegNodes[0].instanceName)} & 0x01U) {\n            g_${sanitizeIdent(statusRegNodes[0].instanceName)} &= ~0x01U;${
         hasLogger
-          ? `\n            LOG_INF("Event captured (count=%u)", ${btnEntries.length > 0 ? 'g_button_events' : '0U'});`
+          ? `\n            LOG_INF("Event captured (count=%u)", ${btnEventCounterExpr});`
           : ''
       }\n        }`
     : '';
+
+  const preMainLoops = topLevelCondFrames.map((cf) => renderCondFrameBlock(cf, 4)).join('\n\n');
+  let mainWhileBlock: string;
+  if (foreverFrames.length > 0) {
+    const primaryFrame = foreverFrames[0];
+    const mainDelayMs = Math.max(1, Number(primaryFrame.properties.delayMs ?? 20));
+    const sections: string[] = [];
+    for (const ff of foreverFrames) {
+      const header = foreverFrames.length > 1 ? `        /* Execution Region: ${ff.instanceName} (WHILE (1)) */\n` : '';
+      sections.push(`${header}${formatFrameBody(ff, 8)}`);
+      const nestedConds = condFrames.filter((cf) => isNodeInsideFrame(cf, ff));
+      for (const ncf of nestedConds) {
+        sections.push(renderCondFrameBlock(ncf, 8));
+      }
+    }
+    if (finalLoop.length > 0) {
+      sections.push(`        /* Outside execution frames (default main loop) */\n${finalLoop.join('\n')}`);
+    }
+    if (statusRegLoopLine) sections.push(statusRegLoopLine);
+    mainWhileBlock =
+      `${preMainLoops ? `${preMainLoops}\n\n` : ''}` +
+      `    /* Execution Region: ${primaryFrame.instanceName} (WHILE (1)) */\n` +
+      `    while (true) {\n` +
+      `${sections.join('\n')}\n` +
+      `        k_msleep(${mainDelayMs});\n` +
+      `    }`;
+  } else {
+    mainWhileBlock =
+      `${preMainLoops ? `${preMainLoops}\n\n` : ''}` +
+      `    while (true) {\n` +
+      `${finalLoop.join('\n') || '        /* Main RTOS idle loop */'}\n` +
+      `${statusRegLoopLine ? `${statusRegLoopLine}\n` : ''}` +
+      `        k_msleep(100);\n` +
+      `    }`;
+  }
 
   const mainCpp = `/*
  * ${projectName} — Synthesized 1:1 from main.cysch
@@ -1498,11 +2433,7 @@ ${logRegisterLine}${finalGlobals.join('\n\n')}${finalGlobals.length > 0 ? '\n\n'
 {
 ${bootLogLine}${finalInit.join('\n\n') || '    /* No hardware peripherals placed on schematic yet */'}
 
-    while (true) {
-${finalLoop.join('\n') || '        /* Main RTOS idle loop */'}
-${statusRegLoopLine}
-        k_msleep(100);
-    }
+${mainWhileBlock}
 
     return 0;
 }

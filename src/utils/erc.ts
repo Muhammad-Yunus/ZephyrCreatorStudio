@@ -102,7 +102,7 @@ export function runElectricalRuleCheck(
   const usedBase = new Map<string, string[]>();
   const usedInstance = new Map<string, string[]>();
   for (const n of canvasState.nodes) {
-    if (n.type === 'pin' || n.category === 'ref' || n.category === 'gate') continue;
+    if (n.type === 'pin' || n.category === 'ref' || n.category === 'gate' || n.category === 'frame') continue;
     const dev = String(n.properties.zephyrDevice ?? '').trim();
     if (!dev) continue;
 
@@ -258,7 +258,7 @@ export function runElectricalRuleCheck(
     connectedIds.add(e.target);
   }
   for (const n of canvasState.nodes) {
-    if (['ref', 'rtos', 'wireless'].includes(n.category) || n.ports.length === 0) continue;
+    if (['ref', 'rtos', 'wireless', 'frame'].includes(n.category) || n.ports.length === 0) continue;
     if (!connectedIds.has(n.id) && n.type !== 'control_reg') {
       problems.push({
         id: `floating_${n.id}`,
