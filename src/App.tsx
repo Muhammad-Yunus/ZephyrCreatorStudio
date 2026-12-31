@@ -665,7 +665,12 @@ export default function App() {
         isSaving={isSaving}
         isLoadingExample={isLoadingExample}
         examples={examples}
-        onChangeTab={setActiveTab}
+        onChangeTab={(nextTab) => {
+          setActiveTab(nextTab);
+          if (nextTab === 'code') {
+            void handleGenerateCode(false);
+          }
+        }}
         onGenerateCode={() => void handleGenerateCode(true)}
         onBuild={() => void handleBuild(false, false)}
         onBuildAndGenerate={() => void handleBuild(true, false)}

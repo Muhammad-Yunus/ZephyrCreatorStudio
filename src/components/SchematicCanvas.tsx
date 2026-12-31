@@ -24,11 +24,12 @@ import {
   type LibraryGroup,
 } from '../data/componentLibrary';
 import {
-  buildOrthogonalPoints,
   detectWireCrossings,
   getPortPosition,
   pointsToSvgPath,
+  routeAllEdges,
 } from '../utils/wireRouter';
+import { ComponentLibraryIcon } from '../utils/componentIcons';
 import { validateWireConnection } from '../utils/wireRules';
 import { SchematicNodeCard } from './SchematicNodeCard';
 import type {
@@ -115,8 +116,11 @@ export function SchematicCanvas({
     return { minX, minY, width: maxX - minX, height: maxY - minY };
   }, [nodes]);
 
+  // Obstacle-avoiding 16px-grid routed wire paths (never fold behind or over blocks)
+  const routedPaths = useMemo(() => routeAllEdges(edges, nodes), [edges, nodes]);
+
   // Perpendicular crossing jump-bridges (clear visual separation of crossing nets)
-  const crossings = useMemo(() => detectWireCrossings(edges, nodes), [edges, nodes]);
+  const crossings = useMemo(() => detectWireCrossings(edges, nodes, routedPaths), [edges, nodes, routedPaths]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -529,7 +533,8 @@ export function SchematicCanvas({
             const end = getPortPosition(tgtNode, edge.targetPort);
             if (!start || !end) return null;
 
-            const pts = buildOrthogonalPoints(start, end, edge.waypoints);
+            const pts = routedPaths.get(edge.id);
+            if (!pts) return null;
             const pathD = pointsToSvgPath(pts);
             const color = SIGNAL_COLORS[edge.signalType];
             const isSelected = selectedEdgeId === edge.id;
@@ -919,16 +924,19 @@ export function SchematicCanvas({
               <button
                 key={comp.type}
                 onClick={() => handleAddComponent(comp)}
-                className="w-full text-left p-2 rounded-lg border border-slate-200 hover:border-sky-300 hover:bg-sky-50/40 transition-colors"
+                className="w-full text-left p-2 rounded-lg border border-slate-200 hover:border-[#66A9DC] hover:bg-[#0070C5]/[0.04] transition-colors flex items-start gap-2.5"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-[11.5px] text-slate-900 truncate">{comp.label}</span>
-                  <span className="text-[9.5px] font-mono text-sky-700 shrink-0">+ Place</span>
+                <ComponentLibraryIcon type={comp.type} group={comp.group} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[11.5px] text-slate-900 truncate">{comp.label}</span>
+                    <span className="text-[9.5px] font-mono text-[#0070C5] shrink-0">+ Place</span>
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-0.5 leading-snug">{comp.description}</div>
+                  {comp.kconfigHint && (
+                    <div className="text-[9px] font-mono text-slate-400 mt-1 truncate">{comp.kconfigHint}</div>
+                  )}
                 </div>
-                <div className="text-[10px] text-slate-500 mt-0.5 leading-snug">{comp.description}</div>
-                {comp.kconfigHint && (
-                  <div className="text-[9px] font-mono text-slate-400 mt-1 truncate">{comp.kconfigHint}</div>
-                )}
               </button>
             ))}
           </div>
@@ -1048,16 +1056,12 @@ export function SchematicCanvas({
         >
           <svg width="100%" height="100%" viewBox={`${bounds.minX} ${bounds.minY} ${bounds.width} ${bounds.height}`} preserveAspectRatio="xMidYMid meet">
             {edges.map((ed) => {
-              const s = nodes.find((n) => n.id === ed.source);
-              const t = nodes.find((n) => n.id === ed.target);
-              if (!s || !t) return null;
-              const p1 = getPortPosition(s, ed.sourcePort);
-              const p2 = getPortPosition(t, ed.targetPort);
-              if (!p1 || !p2) return null;
+              const pts = routedPaths.get(ed.id);
+              if (!pts) return null;
               return (
                 <path
                   key={`m_${ed.id}`}
-                  d={pointsToSvgPath(buildOrthogonalPoints(p1, p2, ed.waypoints))}
+                  d={pointsToSvgPath(pts)}
                   fill="none"
                   stroke={SIGNAL_COLORS[ed.signalType]}
                   strokeWidth="6"

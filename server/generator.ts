@@ -347,6 +347,16 @@ export function generateZephyrProject(
     return parseGpio(pm?.gpioPin ?? fallbackPin);
   };
 
+  const hasLogger = logNodes.length > 0;
+  const hasGpio =
+    pinNodes.length +
+      ledNodes.length +
+      btnNodes.length +
+      statusRegNodes.length +
+      ctrlRegNodes.length +
+      schmittNodes.length >
+    0;
+
   // ==================== 1. prj.conf (nRF Connect SDK v2.7+ valid Kconfig) ====================
   const rawKconfig: string[] = [
     `# nRF Connect SDK / Zephyr Kconfig — Synthesized 1:1 from ${projectName}`,
@@ -356,8 +366,10 @@ export function generateZephyrProject(
     ``,
     `CONFIG_CPP=y`,
     `CONFIG_STD_CPP17=y`,
-    `CONFIG_GPIO=y`,
   ];
+  if (hasGpio) {
+    rawKconfig.push(`CONFIG_GPIO=y`);
+  }
 
   if (clockNodes.length > 0 || lfclkNodes.length > 0) {
     rawKconfig.push(`CONFIG_CLOCK_CONTROL=y`, `CONFIG_CLOCK_CONTROL_NRF=y`);
@@ -374,10 +386,12 @@ export function generateZephyrProject(
   if (pofNodes.length > 0) rawKconfig.push(`CONFIG_NRFX_POWER=y`);
   if (retainedMemNodes.length > 0) rawKconfig.push(`CONFIG_RETAINED_MEM=y`, `CONFIG_RETENTION=y`);
 
-  // Logging
-  const logLevel = logNodes.length > 0 ? Math.max(0, Math.min(4, Number(logNodes[0].properties.level ?? 3))) : 3;
-  const logBuf = logNodes.length > 0 ? Math.max(256, Number(logNodes[0].properties.bufferSize ?? 2048)) : 2048;
-  rawKconfig.push(`CONFIG_LOG=y`, `CONFIG_LOG_DEFAULT_LEVEL=${logLevel}`, `CONFIG_LOG_BUFFER_SIZE=${logBuf}`);
+  // Logging (strictly 1:1 with Logger block on schematic)
+  const logLevel = hasLogger ? Math.max(0, Math.min(4, Number(logNodes[0].properties.level ?? 3))) : 0;
+  const logBuf = hasLogger ? Math.max(256, Number(logNodes[0].properties.bufferSize ?? 2048)) : 0;
+  if (hasLogger) {
+    rawKconfig.push(`CONFIG_LOG=y`, `CONFIG_LOG_DEFAULT_LEVEL=${logLevel}`, `CONFIG_LOG_BUFFER_SIZE=${logBuf}`);
+  }
 
   // Peripherals
   if (pwmNodes.length + servoNodes.length + buzzerNodes.length > 0) rawKconfig.push(`CONFIG_PWM=y`);
@@ -961,10 +975,14 @@ export function generateZephyrProject(
     `#include <zephyr/kernel.h>`,
     `#include <zephyr/device.h>`,
     `#include <zephyr/devicetree.h>`,
-    `#include <zephyr/drivers/gpio.h>`,
-    `#include <zephyr/logging/log.h>`,
     `#include <cstdint>`,
   ]);
+  if (hasGpio) {
+    includeSet.add(`#include <zephyr/drivers/gpio.h>`);
+  }
+  if (hasLogger) {
+    includeSet.add(`#include <zephyr/logging/log.h>`);
+  }
 
   if (clockNodes.length > 0 || lfclkNodes.length > 0) {
     includeSet.add(`#include <zephyr/drivers/clock_control.h>`);
@@ -1435,6 +1453,36 @@ export function generateZephyrProject(
         drcErrors.map((e) => ` *   [${e.code}] ${e.message}`).join('\n')
       : ` * DRC Status: PASS (0 errors)`;
 
+  // Strip LOG_* statements strictly 1:1 when no Logger block exists on the schematic
+  const stripLogCalls = (snippet: string): string => {
+    if (hasLogger) return snippet;
+    const withoutCalls = snippet
+      .replace(/^\s*LOG_(?:INF|ERR|WRN|DBG)\([^;]*;\s*\r?\n?/gm, '')
+      .replace(/\bLOG_(?:INF|ERR|WRN|DBG)\([^;]*;\s*/g, '')
+      .replace(/\s*else\s*\{\s*\}/g, '');
+    return withoutCalls;
+  };
+
+  const finalGlobals = globals.map(stripLogCalls).filter((s) => s.trim().length > 0);
+  const finalInit = initCode.map(stripLogCalls).filter((s) => s.trim().length > 0);
+  const finalLoop = loopCode.map(stripLogCalls).filter((s) => s.trim().length > 0);
+
+  const logLevelMacroMap = ['LOG_LEVEL_NONE', 'LOG_LEVEL_ERR', 'LOG_LEVEL_WRN', 'LOG_LEVEL_INF', 'LOG_LEVEL_DBG'];
+  const logLevelMacro = logLevelMacroMap[logLevel] ?? 'LOG_LEVEL_INF';
+  const logRegisterLine = hasLogger
+    ? `LOG_MODULE_REGISTER(${safeProject}, ${logLevelMacro});\n\n`
+    : '';
+  const bootLogLine = hasLogger
+    ? `    LOG_INF("Booting ${projectName} on nRF52840 ProMicro (%zu blocks, %zu pins)", ${nodes.length}U, ${pinMappings.length}U);\n\n`
+    : '';
+  const statusRegLoopLine = statusRegNodes[0]
+    ? `        if (g_${sanitizeIdent(statusRegNodes[0].instanceName)} & 0x01U) {\n            g_${sanitizeIdent(statusRegNodes[0].instanceName)} &= ~0x01U;${
+        hasLogger
+          ? `\n            LOG_INF("Event captured (count=%u)", ${btnEntries.length > 0 ? 'g_button_events' : '0U'});`
+          : ''
+      }\n        }`
+    : '';
+
   const mainCpp = `/*
  * ${projectName} — Synthesized 1:1 from main.cysch
  * Target: nRF52840 ProMicro (nrf52840_qiaa) | nRF Connect SDK (Zephyr C++17)
@@ -1446,19 +1494,13 @@ ${netlistComments.join('\n') || ' *   (no wires connected)'}
 
 ${Array.from(includeSet).join('\n')}
 
-LOG_MODULE_REGISTER(${safeProject}, LOG_LEVEL_INF);
-
-${globals.join('\n\n')}
-
-int main(void)
+${logRegisterLine}${finalGlobals.join('\n\n')}${finalGlobals.length > 0 ? '\n\n' : ''}int main(void)
 {
-    LOG_INF("Booting ${projectName} on nRF52840 ProMicro (%zu blocks, %zu pins)", ${nodes.length}U, ${pinMappings.length}U);
-
-${initCode.join('\n\n') || '    /* No hardware peripherals placed on schematic yet */'}
+${bootLogLine}${finalInit.join('\n\n') || '    /* No hardware peripherals placed on schematic yet */'}
 
     while (true) {
-${loopCode.join('\n') || '        /* Main RTOS idle loop */'}
-${statusRegNodes[0] ? `        if (g_${sanitizeIdent(statusRegNodes[0].instanceName)} & 0x01U) {\n            g_${sanitizeIdent(statusRegNodes[0].instanceName)} &= ~0x01U;\n            LOG_INF("Event captured (count=%u)", ${btnEntries.length > 0 ? 'g_button_events' : '0U'});\n        }` : ''}
+${finalLoop.join('\n') || '        /* Main RTOS idle loop */'}
+${statusRegLoopLine}
         k_msleep(100);
     }
 
