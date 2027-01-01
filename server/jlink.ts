@@ -484,9 +484,21 @@ export function resolveProjectFirmwareArtifact(projectId: string): string | null
   return null;
 }
 
+export function resolveProjectUf2Artifact(projectId: string): string | null {
+  let projDir = '';
+  try {
+    projDir = resolveProjectDir(projectId);
+  } catch {
+    return null;
+  }
+  const uf2Path = path.join(projDir, 'build', 'zephyr', 'zephyr.uf2');
+  return fs.existsSync(uf2Path) ? uf2Path : null;
+}
+
 export async function flashViaJlinkSwd(
   projectId: string,
-  settings: JlinkSettings
+  settings: JlinkSettings,
+  options?: { projectUpdatedAt?: string; force?: boolean }
 ): Promise<JlinkFlashResponse> {
   const startMs = Date.now();
   const checkedAt = new Date().toISOString();
@@ -560,6 +572,38 @@ export async function flashViaJlinkSwd(
     };
   }
 
+  // Guard against flashing an outdated binary when schematic changed after the last build
+  if (options?.projectUpdatedAt && !options.force) {
+    try {
+      const artifactStat = fs.statSync(artifactPath);
+      const updatedMs = Date.parse(options.projectUpdatedAt);
+      if (Number.isFinite(updatedMs) && artifactStat.mtimeMs + 1500 < updatedMs) {
+        return {
+          ok: false,
+          flashed: false,
+          toolAvailable: true,
+          artifactExists: true,
+          artifactPath,
+          runner: status.activeRunner,
+          command: recommendedCmd,
+          durationMs: Date.now() - startMs,
+          staleArtifact: true,
+          message:
+            'Firmware binary is older than the latest schematic changes. Rebuild first before flashing, or confirm Force Flash.',
+          logs: [
+            `[warn]  Artifact ${path.basename(artifactPath)} was built at ${new Date(artifactStat.mtimeMs).toISOString()}.`,
+            `[warn]  Project schematic was updated at ${options.projectUpdatedAt}.`,
+            `[next]  Rebuild the project first so flashed firmware matches the canvas 1:1.`,
+          ],
+          errors: ['Compiled firmware binary is out of date'],
+          checkedAt,
+        };
+      }
+    } catch {
+      // ignore stat failure and continue
+    }
+  }
+
   log('INFO', 'jlink', 'Starting J-Link SWD flash', {
     projectId,
     runner: status.activeRunner,
@@ -622,6 +666,7 @@ export async function flashViaJlinkSwd(
     'si SWD',
     `speed ${speedKhz}`,
     `device ${device}`,
+    `exec SetVerifyDownload = ${settings.verifyAfterFlash ? 1 : 0}`,
     'connect',
     'r',
     'h',

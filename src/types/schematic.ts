@@ -175,6 +175,8 @@ export interface BuildResponse {
   targetBoard: string;
   sdkVersion: string;
   artifactPath: string | null;
+  uf2Path?: string | null;
+  uf2Available?: boolean;
   missingTools: string[];
 }
 
@@ -260,6 +262,7 @@ export interface JlinkFlashResponse {
   message: string;
   logs: string[];
   errors: string[];
+  staleArtifact?: boolean;
   checkedAt: string;
 }
 
@@ -271,6 +274,8 @@ export interface WorkspaceProjectEntry {
   hasBuildDir: boolean;
   hasFirmwareArtifact: boolean;
   firmwarePath: string | null;
+  uf2Available?: boolean;
+  uf2Path?: string | null;
 }
 
 export interface WorkspaceStatusResponse {

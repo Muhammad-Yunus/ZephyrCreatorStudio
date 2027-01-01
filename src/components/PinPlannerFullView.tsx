@@ -25,14 +25,26 @@ export function PinPlannerFullView({
     notes: p.notes ?? '',
   }));
 
-  const peripheralOptions = nodes.filter((n) => !['pin', 'ref', 'gate'].includes(n.category));
+  const peripheralOptions = nodes.filter((n) => !['pin', 'ref', 'gate', 'frame'].includes(n.category));
   const activeGpioSet = new Set(pinMappings.map((p) => p.gpioPin));
+
+  const baseAddrConflictLabels = new Set<string>();
+  const labelSet = new Set(pinMappings.map((p) => p.zephyrNodeLabel));
+  if (labelSet.has('i2c0') && labelSet.has('spi0')) {
+    baseAddrConflictLabels.add('i2c0');
+    baseAddrConflictLabels.add('spi0');
+  }
+  if (labelSet.has('i2c1') && labelSet.has('spi1')) {
+    baseAddrConflictLabels.add('i2c1');
+    baseAddrConflictLabels.add('spi1');
+  }
 
   const updateRow = (idx: number, patch: Partial<PinMappingRecord>) => {
     onChangePinMappings(pinMappings.map((row, i) => (i === idx ? { ...row, ...patch } : row)));
   };
 
   const addRow = () => {
+    if (peripheralOptions.length === 0) return;
     const freePin = gpioOptions.find((g) => !activeGpioSet.has(g.gpio))?.gpio ?? 'P0.31';
     onChangePinMappings([
       ...pinMappings,
@@ -41,8 +53,8 @@ export function PinPlannerFullView({
         projectId: pinMappings[0]?.projectId ?? '',
         gpioPin: freePin,
         alias: `Pin_${pinMappings.length + 1}`,
-        peripheralNodeId: peripheralOptions[0]?.id ?? 'pwm_1',
-        zephyrNodeLabel: String(peripheralOptions[0]?.properties.zephyrDevice ?? 'gpio0'),
+        peripheralNodeId: peripheralOptions[0].id,
+        zephyrNodeLabel: String(peripheralOptions[0].properties.zephyrDevice ?? 'gpio0'),
         boardLabel: getBoardLabelForGpio(freePin),
       },
     ]);
@@ -126,7 +138,9 @@ export function PinPlannerFullView({
           </div>
           <button
             onClick={addRow}
-            className="h-[32px] px-3 rounded-md bg-[#0F172A] hover:bg-[#1E293B] text-white text-[12px] font-medium flex items-center gap-1.5"
+            disabled={peripheralOptions.length === 0}
+            title={peripheralOptions.length === 0 ? 'Place a peripheral block on the schematic first' : 'Add pin mapping'}
+            className="h-[32px] px-3 rounded-md bg-[#0F172A] hover:bg-[#1E293B] disabled:opacity-45 disabled:cursor-not-allowed text-white text-[12px] font-medium flex items-center gap-1.5"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add Pin Mapping</span>
@@ -225,6 +239,11 @@ export function PinPlannerFullView({
                           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600">
                             <AlertTriangle className="w-3.5 h-3.5" />
                             <span>Conflict</span>
+                          </span>
+                        ) : baseAddrConflictLabels.has(pm.zephyrNodeLabel) ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600" title="TWIM/SPIM share the same base address">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            <span>Bus Addr</span>
                           </span>
                         ) : invalidAnalog ? (
                           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600" title="Use P0.02, P0.29, or P0.31">

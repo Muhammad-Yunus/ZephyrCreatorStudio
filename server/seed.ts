@@ -206,9 +206,9 @@ export function buildDefaultCanvasState(): CanvasState {
         width: 64,
         height: 64,
         ports: [
-          { id: 'd_in', label: 'D', side: 'left', offsetY: 16, direction: 'in', signalType: 'digital' },
-          { id: 'q_out', label: 'Q', side: 'left', offsetY: 48, direction: 'out', signalType: 'digital' },
-          { id: 'clk_in', label: 'clk', side: 'right', offsetY: 16, direction: 'in', signalType: 'digital' },
+          { id: 'd_in', label: '', side: 'left', offsetY: 16, direction: 'in', signalType: 'digital' },
+          { id: 'clk_in', label: '', side: 'left', offsetY: 48, direction: 'in', signalType: 'digital' },
+          { id: 'q_out', label: '', side: 'right', offsetY: 16, direction: 'out', signalType: 'digital' },
         ],
         properties: {
           zephyrDevice: 'gpiote_latch',
@@ -348,6 +348,7 @@ export function buildDefaultCanvasState(): CanvasState {
         ports: [
           { id: 'send', label: 'send', side: 'left', offsetY: 48, direction: 'in', signalType: 'interrupt' },
           { id: 'tx_data', label: 'tx_data', side: 'left', offsetY: 64, direction: 'in', signalType: 'bus' },
+          { id: 'rx_data', label: 'rx_data', side: 'left', offsetY: 80, direction: 'out', signalType: 'bus' },
           { id: 'rx', label: 'rx', side: 'right', offsetY: 48, direction: 'in', signalType: 'bus' },
           { id: 'tx', label: 'tx', side: 'right', offsetY: 64, direction: 'out', signalType: 'bus' },
           { id: 'tx_interrupt', label: 'tx_interrupt', side: 'right', offsetY: 80, direction: 'out', signalType: 'interrupt' },
@@ -362,7 +363,6 @@ export function buildDefaultCanvasState(): CanvasState {
           flowControl: 'NONE',
           txPin: 'P0.06',
           rxPin: 'P0.08',
-          txMessage: 'Hello from nRF52840 ProMicro!',
         },
       },
       {
@@ -582,7 +582,7 @@ export function buildDefaultCanvasState(): CanvasState {
         targetPort: 'd_in',
         signalType: 'digital',
       },
-      // DFF_1.q_out -> Status_Reg_1.status_1 (dedicated track x=496 -> y=448)
+      // DFF_1.q_out (right@16 -> 576,320) -> Status_Reg_1.status_1 (624,448) via dedicated track x=608
       {
         id: 'e_dff_status_clk',
         source: 'dff_1',
@@ -591,8 +591,8 @@ export function buildDefaultCanvasState(): CanvasState {
         targetPort: 'status_1',
         signalType: 'digital',
         waypoints: [
-          { x: 496, y: 352 },
-          { x: 496, y: 448 },
+          { x: 608, y: 320 },
+          { x: 608, y: 448 },
         ],
       },
       // Counter_1.interrupt (out) -> Status_Reg_1.interrupt (in) (straight horizontal y=480)
@@ -780,13 +780,25 @@ export function seedDatabase() {
     if (schRow?.canvasState) {
       try {
         const parsed = JSON.parse(schRow.canvasState) as CanvasState;
-        hasLegacyDrcWires = parsed.edges.some(
-          (e) =>
-            (e.id === 'e_pwm_led' && e.sourcePort === 'ov') ||
-            (e.id === 'e_pwm_reset_and' && e.sourcePort === 'reset') ||
-            (e.id === 'e_pwm_counter' && e.sourcePort === 'duty') ||
-            (e.id === 'e_counter_irq' && e.targetPort === 'interrupt' && e.signalType !== 'interrupt')
+        const hasSwappedDff = parsed.nodes.some(
+          (n) =>
+            n.type === 'dff' &&
+            n.ports.some(
+              (p) =>
+                (p.id === 'q_out' && p.side !== 'right') ||
+                (p.id === 'clk_in' && p.side !== 'left') ||
+                p.label !== ''
+            )
         );
+        hasLegacyDrcWires =
+          hasSwappedDff ||
+          parsed.edges.some(
+            (e) =>
+              (e.id === 'e_pwm_led' && e.sourcePort === 'ov') ||
+              (e.id === 'e_pwm_reset_and' && e.sourcePort === 'reset') ||
+              (e.id === 'e_pwm_counter' && e.sourcePort === 'duty') ||
+              (e.id === 'e_counter_irq' && e.targetPort === 'interrupt' && e.signalType !== 'interrupt')
+          );
         hasOffGrid = isOffGrid(parsed);
       } catch {
         hasLegacyDrcWires = false;

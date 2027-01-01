@@ -272,6 +272,85 @@ export function collectWhileLoopScope(
           description: `Raw battery SAADC reading from ${n.instanceName}`,
           source: n.instanceName,
         });
+        if (edges.some((e) => e.target === n.id && e.targetPort === 'soc')) {
+          add({
+            name: `g_${id}_soc_req`,
+            insertText: `g_${id}_soc_req`,
+            category: 'variable',
+            cType: 'volatile bool',
+            valueType: 'bool',
+            description: `Deferred conversion flag for ${n.instanceName}.soc`,
+            source: n.instanceName,
+          });
+        }
+        break;
+      case 'servo':
+        if (edges.some((e) => e.target === n.id && e.targetPort === 'step')) {
+          add({
+            name: `g_${id}_step_req`,
+            insertText: `g_${id}_step_req`,
+            category: 'variable',
+            cType: 'volatile bool',
+            valueType: 'bool',
+            description: `Step trigger flag for ${n.instanceName}.step`,
+            source: n.instanceName,
+          });
+          add({
+            name: `g_${id}_angle`,
+            insertText: `g_${id}_angle < 180U`,
+            category: 'variable',
+            cType: 'uint16_t',
+            valueType: 'int',
+            description: `Current servo angle (0..180 deg) for ${n.instanceName}`,
+            source: n.instanceName,
+          });
+        }
+        break;
+      case 'ws2812':
+        if (edges.some((e) => e.target === n.id && e.targetPort === 'trig')) {
+          add({
+            name: `g_${id}_trig_req`,
+            insertText: `g_${id}_trig_req`,
+            category: 'variable',
+            cType: 'volatile bool',
+            valueType: 'bool',
+            description: `Frame advance flag for ${n.instanceName}.trig`,
+            source: n.instanceName,
+          });
+          add({
+            name: `g_${id}_idx`,
+            insertText: `g_${id}_idx`,
+            category: 'variable',
+            cType: 'uint16_t',
+            valueType: 'int',
+            description: `Active pixel index for ${n.instanceName}`,
+            source: n.instanceName,
+          });
+        }
+        break;
+      case 'rng':
+        if (edges.some((e) => e.target === n.id && e.targetPort === 'req')) {
+          add({
+            name: `g_${id}_req`,
+            insertText: `g_${id}_req`,
+            category: 'variable',
+            cType: 'volatile bool',
+            valueType: 'bool',
+            description: `Entropy sample request flag for ${n.instanceName}.req`,
+            source: n.instanceName,
+          });
+        }
+        if (edges.some((e) => e.source === n.id && e.sourcePort === 'out') || edges.some((e) => e.target === n.id && e.targetPort === 'req')) {
+          add({
+            name: `g_${id}_val`,
+            insertText: `g_${id}_val`,
+            category: 'variable',
+            cType: 'uint32_t',
+            valueType: 'int',
+            description: `Latest TRNG 32-bit value from ${n.instanceName}`,
+            source: n.instanceName,
+          });
+        }
         break;
       case 'control_reg': {
         const regName = `g_${sanitizeIdent(n.instanceName)}`;
@@ -348,6 +427,17 @@ export function collectWhileLoopScope(
           description: `Device handle (${dev})`,
           source: n.instanceName,
         });
+        if ((n.type === 'i2c' || n.type === 'spi') && edges.some((e) => e.target === n.id && e.targetPort === 'xfer')) {
+          add({
+            name: `g_${id}_xfer_req`,
+            insertText: `g_${id}_xfer_req`,
+            category: 'variable',
+            cType: 'volatile bool',
+            valueType: 'bool',
+            description: `Deferred bus transfer flag for ${n.instanceName}.xfer`,
+            source: n.instanceName,
+          });
+        }
         break;
       }
       case 'temp_sensor':
@@ -360,6 +450,17 @@ export function collectWhileLoopScope(
           description: 'Internal nRF52840 die temperature device',
           source: n.instanceName,
         });
+        if (edges.some((e) => e.target === n.id && e.targetPort === 'soc')) {
+          add({
+            name: `g_${id}_soc_req`,
+            insertText: `g_${id}_soc_req`,
+            category: 'variable',
+            cType: 'volatile bool',
+            valueType: 'bool',
+            description: `Deferred temperature sample flag for ${n.instanceName}.soc`,
+            source: n.instanceName,
+          });
+        }
         break;
       case 'watchdog':
         add({
@@ -1348,7 +1449,11 @@ export function lintCCondition(raw: string, scope: ScopeSymbol[]): ConditionLint
 
   const errorCount = uniqueDiags.filter((d) => d.severity === 'error').length;
   const warningCount = uniqueDiags.filter((d) => d.severity === 'warning').length;
-  const collapsed = trimmed.replace(/\s+/g, ' ');
+  const collapsed = trimmed
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/.*$/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
   return {
     ok: errorCount === 0,

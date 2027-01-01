@@ -4,6 +4,8 @@ import {
   Cpu,
   Maximize2,
   Minus,
+  PanelRightClose,
+  PanelRightOpen,
   Plus,
   RotateCcw,
   SlidersHorizontal,
@@ -31,6 +33,8 @@ interface PinPlannerSidebarProps {
   onChangeTab: (tab: RightSidebarTab) => void;
   width: number;
   onChangeWidth: (nextWidth: number) => void;
+  collapsed?: boolean;
+  onToggleCollapsed?: (next?: boolean) => void;
   pinMappings: PinMappingRecord[];
   nodes?: SchematicNode[];
   edges?: SchematicEdge[];
@@ -90,12 +94,16 @@ function GpioSelect({
   analogOnly = false,
   onChange,
   hint,
+  pinMappings = [],
+  currentNodeId,
 }: {
   label: string;
   value: string;
   analogOnly?: boolean;
   onChange: (gpio: string) => void;
   hint?: string;
+  pinMappings?: PinMappingRecord[];
+  currentNodeId?: string;
 }) {
   const options = analogOnly ? SAADC_GPIO_PADS : EXPOSED_GPIO_PADS;
   const spec = getPadSpec(value);
@@ -119,14 +127,20 @@ function GpioSelect({
         {!options.some((o) => o.gpioPin === value) && value && (
           <option value={value}>{value} (non-standard)</option>
         )}
-        {options.map((p) => (
-          <option key={p.gpioPin} value={p.gpioPin}>
-            {p.gpioPin} · {p.boardLabel}
-            {p.saadcAin !== undefined ? ` (AIN${p.saadcAin})` : ''}
-            {p.requiresNfcAsGpio ? ' [NFC]' : ''}
-            {p.kind === 'led' ? ' [Onboard LED]' : ''}
-          </option>
-        ))}
+        {options.map((p) => {
+          const usedBy = p.gpioPin
+            ? pinMappings.find((pm) => pm.gpioPin === p.gpioPin && pm.peripheralNodeId !== currentNodeId)
+            : undefined;
+          return (
+            <option key={p.gpioPin} value={p.gpioPin}>
+              {p.gpioPin} · {p.boardLabel}
+              {p.saadcAin !== undefined ? ` (AIN${p.saadcAin})` : ''}
+              {p.requiresNfcAsGpio ? ' [NFC]' : ''}
+              {p.kind === 'led' ? ' [Onboard LED]' : ''}
+              {usedBy ? ` [used by ${usedBy.alias}]` : ''}
+            </option>
+          );
+        })}
       </select>
       {hint && <div className="text-[10px] text-slate-400 leading-snug">{hint}</div>}
     </div>
@@ -138,6 +152,8 @@ export function PinPlannerSidebar({
   onChangeTab,
   width,
   onChangeWidth,
+  collapsed: controlledCollapsed,
+  onToggleCollapsed,
   pinMappings,
   nodes = [],
   edges = [],
@@ -147,6 +163,12 @@ export function PinPlannerSidebar({
   onSelectNode,
   onUpdateNodeProperty,
 }: PinPlannerSidebarProps) {
+  const [internalCollapsed, setInternalCollapsed] = useState(false);
+  const isCollapsed = controlledCollapsed ?? internalCollapsed;
+  const setCollapsed = (next: boolean) => {
+    if (onToggleCollapsed) onToggleCollapsed(next);
+    else setInternalCollapsed(next);
+  };
   const chipStageRef = useRef<HTMLDivElement>(null);
   const [boardError, setBoardError] = useState(false);
   const [conditionModalOpen, setConditionModalOpen] = useState(false);
@@ -435,6 +457,69 @@ export function PinPlannerSidebar({
     );
   };
 
+  if (isCollapsed) {
+    return (
+      <aside className="w-[38px] shrink-0 h-full bg-[#F8FAFC] border-l border-[#E2E8F0] flex flex-col items-center py-2.5 gap-2 select-none z-20">
+        <button
+          type="button"
+          onClick={() => setCollapsed(false)}
+          title="Expand Pin Planner & Properties"
+          aria-label="Expand Pin Planner & Properties"
+          className="w-[26px] h-[26px] rounded-md border border-[#E2E8F0] bg-white hover:bg-sky-50 hover:border-[#66A9DC] text-slate-600 hover:text-[#0070C5] flex items-center justify-center transition-colors"
+        >
+          <PanelRightOpen className="w-3.5 h-3.5" strokeWidth={1.75} />
+        </button>
+
+        <div className="w-5 border-t border-[#E2E8F0] my-0.5" />
+
+        <button
+          type="button"
+          onClick={() => {
+            onChangeTab('pin-planner');
+            setCollapsed(false);
+          }}
+          title={`Pin Planner (${pinMappings.length} pins)`}
+          aria-label="Open Pin Planner"
+          className={`w-[26px] h-[26px] rounded-md flex items-center justify-center transition-colors ${
+            activeTab === 'pin-planner'
+              ? 'bg-[#E0F2FE] text-[#0284C7]'
+              : 'text-slate-500 hover:bg-slate-200/70 hover:text-[#0F172A]'
+          }`}
+        >
+          <Cpu className="w-3.5 h-3.5" strokeWidth={1.75} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            onChangeTab('properties');
+            setCollapsed(false);
+          }}
+          title="Component Properties"
+          aria-label="Open Component Properties"
+          className={`w-[26px] h-[26px] rounded-md flex items-center justify-center transition-colors ${
+            activeTab === 'properties'
+              ? 'bg-[#E0F2FE] text-[#0284C7]'
+              : 'text-slate-500 hover:bg-slate-200/70 hover:text-[#0F172A]'
+          }`}
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" strokeWidth={1.75} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setCollapsed(false)}
+          title="Expand Pin Planner & Properties"
+          className="w-full flex items-start justify-center pt-1 text-[10.5px] font-semibold tracking-wider uppercase text-slate-400 hover:text-[#0070C5] transition-colors"
+        >
+          <span className="[writing-mode:vertical-rl] whitespace-nowrap">
+            {activeTab === 'pin-planner' ? `Pins (${pinMappings.length})` : 'Properties'}
+          </span>
+        </button>
+      </aside>
+    );
+  }
+
   return (
     <aside
       style={{ width: `${width}px` }}
@@ -454,11 +539,11 @@ export function PinPlannerSidebar({
 
       {/* Right Sidebar Two-Tab Header: Pin Planner | Properties */}
       <div className="h-[38px] px-2 border-b border-[#E2E8F0] bg-[#FCFDFF] flex items-center justify-between gap-1 shrink-0">
-        <div className="flex items-center gap-1 h-full">
+        <div className="flex items-center gap-1 h-full min-w-0">
           <button
             type="button"
             onClick={() => onChangeTab('pin-planner')}
-            className={`h-[30px] px-2.5 rounded-md text-[12px] font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+            className={`h-[30px] px-2 rounded-md text-[12px] font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
               activeTab === 'pin-planner'
                 ? 'bg-white text-[#0F172A] shadow-xs border border-[#E2E8F0]'
                 : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100/70 border border-transparent'
@@ -471,7 +556,7 @@ export function PinPlannerSidebar({
           <button
             type="button"
             onClick={() => onChangeTab('properties')}
-            className={`h-[30px] px-2.5 rounded-md text-[12px] font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+            className={`h-[30px] px-2 rounded-md text-[12px] font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap ${
               activeTab === 'properties'
                 ? 'bg-white text-[#0F172A] shadow-xs border border-[#E2E8F0]'
                 : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100/70 border border-transparent'
@@ -482,9 +567,20 @@ export function PinPlannerSidebar({
           </button>
         </div>
 
-        <span className="px-2 py-0.5 rounded-full bg-[#E0F2FE] text-[#0284C7] text-[10px] font-medium whitespace-nowrap tabular-nums shrink-0">
-          {pinMappings.length} pins
-        </span>
+        <div className="flex items-center gap-1 shrink-0">
+          <span className="px-1.5 py-0.5 rounded-full bg-[#E0F2FE] text-[#0284C7] text-[10px] font-medium whitespace-nowrap tabular-nums">
+            {pinMappings.length} pins
+          </span>
+          <button
+            type="button"
+            onClick={() => setCollapsed(true)}
+            title="Collapse Pin Planner & Properties"
+            aria-label="Collapse Pin Planner & Properties"
+            className="w-[24px] h-[24px] rounded-md border border-transparent hover:border-[#E2E8F0] hover:bg-white text-slate-500 hover:text-[#0F172A] flex items-center justify-center transition-colors"
+          >
+            <PanelRightClose className="w-3.5 h-3.5" strokeWidth={1.75} />
+          </button>
+        </div>
       </div>
 
       {/* ================= TAB 1: PIN PLANNER ================= */}
@@ -659,14 +755,40 @@ export function PinPlannerSidebar({
 
               <div className="space-y-1">
                 <label className="block text-[11px] font-medium text-slate-600">Instance Name</label>
-                <input
-                  type="text"
-                  value={selectedNode.instanceName}
-                  onChange={(e) =>
-                    onUpdateNodeProperty(selectedNode.id, { instanceName: e.target.value })
-                  }
-                  className="w-full h-[30px] px-2.5 rounded-md border border-[#E2E8F0] bg-white font-mono text-[11.5px] text-[#0F172A] focus:outline-none focus:border-sky-400"
-                />
+                {(() => {
+                  const trimmed = selectedNode.instanceName.trim();
+                  const isValidIdent = /^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmed);
+                  const isDuplicate =
+                    Boolean(trimmed) &&
+                    nodes.some((n) => n.id !== selectedNode.id && n.instanceName === trimmed);
+                  const nameWarning = !trimmed
+                    ? 'Instance name cannot be empty.'
+                    : !isValidIdent
+                    ? 'Use a valid C identifier (letters, digits, underscore; start with letter/_).'
+                    : isDuplicate
+                    ? `Duplicate instance name "${trimmed}" on canvas.`
+                    : null;
+                  return (
+                    <>
+                      <input
+                        type="text"
+                        value={selectedNode.instanceName}
+                        onChange={(e) =>
+                          onUpdateNodeProperty(selectedNode.id, { instanceName: e.target.value })
+                        }
+                        className={`w-full h-[30px] px-2.5 rounded-md border bg-white font-mono text-[11.5px] text-[#0F172A] focus:outline-none ${
+                          nameWarning ? 'border-amber-400 focus:border-amber-500' : 'border-[#E2E8F0] focus:border-sky-400'
+                        }`}
+                      />
+                      {nameWarning && (
+                        <div className="text-[10px] text-amber-700 flex items-center gap-1">
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>{nameWarning}</span>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
 
               <div className="space-y-1">
@@ -679,6 +801,12 @@ export function PinPlannerSidebar({
                     spi: ['spi1', 'spi2', 'spi3'],
                     counter: ['timer1', 'timer2', 'timer3', 'timer4'],
                     rtc: ['rtc0', 'rtc2'],
+                    adc: ['adc'],
+                    qdec: ['qdec0'],
+                    pdm: ['pdm0'],
+                    i2s: ['i2s0'],
+                    watchdog: ['wdt0'],
+                    comp: ['comp'],
                   };
                   const choices = devChoices[selectedNode.type];
                   const currentVal = String(selectedNode.properties.zephyrDevice ?? '');
@@ -724,6 +852,8 @@ export function PinPlannerSidebar({
                   <GpioSelect
                     label="PWM Output Pin"
                     value={String(selectedNode.properties.gpioPin ?? 'P0.15')}
+                    pinMappings={pinMappings}
+                    currentNodeId={selectedNode.id}
                     hint="Any nRF52840 exposed GPIO via pinctrl PWM_OUT0 (P0.15 = onboard blue LED)."
                     onChange={(gpioPin) =>
                       onUpdateNodeProperty(selectedNode.id, {
@@ -797,6 +927,8 @@ export function PinPlannerSidebar({
                     label="Analog Input Pin (SAADC / LPCOMP)"
                     analogOnly
                     value={String(selectedNode.properties.gpioPin ?? 'P0.02')}
+                    pinMappings={pinMappings}
+                    currentNodeId={selectedNode.id}
                     hint="nRF52840 ProMicro ONLY exposes 3 real analog pads: P0.02 (AIN0), P0.29 (AIN5), P0.31 (AIN7)."
                     onChange={(gpioPin) =>
                       onUpdateNodeProperty(selectedNode.id, {
@@ -850,6 +982,8 @@ export function PinPlannerSidebar({
                   <GpioSelect
                     label="TX Pin (UART_TX)"
                     value={String(selectedNode.properties.txPin ?? 'P0.06')}
+                    pinMappings={pinMappings}
+                    currentNodeId={selectedNode.id}
                     onChange={(txPin) =>
                       onUpdateNodeProperty(selectedNode.id, {
                         properties: { ...selectedNode.properties, txPin },
@@ -859,6 +993,8 @@ export function PinPlannerSidebar({
                   <GpioSelect
                     label="RX Pin (UART_RX)"
                     value={String(selectedNode.properties.rxPin ?? 'P0.08')}
+                    pinMappings={pinMappings}
+                    currentNodeId={selectedNode.id}
                     onChange={(rxPin) =>
                       onUpdateNodeProperty(selectedNode.id, {
                         properties: { ...selectedNode.properties, rxPin },
@@ -886,24 +1022,45 @@ export function PinPlannerSidebar({
                       <option value="921600">921600</option>
                     </select>
                   </div>
+                  <div className="text-[10px] text-slate-400 leading-snug bg-slate-50 border border-slate-200/80 rounded-md px-2.5 py-2">
+                    TX data must always be injected externally into <code>tx_data</code> (e.g., from a <code>Text Message Source</code>, <code>ADC</code>, <code>I2C</code>, <code>SPI</code>, <code>BLE_NUS</code>, or another <code>UART.rx_data</code>). Triggering <code>send</code> emits any wired external payload and fires <code>tx_interrupt</code>. RX drains non-blockingly via <code>uart_poll_in</code> to <code>rx_data</code> and fires <code>rx_interrupt</code>.
+                  </div>
+                </>
+              )}
+
+              {selectedNode.type === 'text_const' && (
+                <>
                   <div className="space-y-1">
                     <label className="block text-[11px] font-medium text-slate-600">
-                      TX Message (on &apos;send&apos; trigger)
+                      Message Text Payload
                     </label>
                     <input
                       type="text"
-                      value={String(selectedNode.properties.txMessage ?? '')}
+                      value={String(selectedNode.properties.text ?? '')}
                       placeholder="Hello from nRF52840 ProMicro!"
                       onChange={(e) =>
                         onUpdateNodeProperty(selectedNode.id, {
-                          properties: { ...selectedNode.properties, txMessage: e.target.value },
+                          properties: { ...selectedNode.properties, text: e.target.value },
                         })
                       }
                       className="w-full h-[30px] px-2.5 rounded-md border border-[#E2E8F0] bg-white font-mono text-[11px] text-[#0F172A] focus:outline-none focus:border-sky-400"
                     />
-                    <div className="text-[10px] text-slate-400 leading-snug">
-                      Sent via <code>uart_poll_out</code> whenever a timer/button triggers <code>send</code>. Incoming data wired to <code>tx_data</code> is formatted and transmitted automatically.
-                    </div>
+                  </div>
+                  <label className="flex items-center gap-2 text-[11px] text-slate-600 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={selectedNode.properties.appendCrlf !== false}
+                      onChange={(e) =>
+                        onUpdateNodeProperty(selectedNode.id, {
+                          properties: { ...selectedNode.properties, appendCrlf: e.target.checked },
+                        })
+                      }
+                      className="rounded border-slate-300"
+                    />
+                    Append <code>\r\n</code> (CRLF line ending)
+                  </label>
+                  <div className="text-[10px] text-slate-400 leading-snug bg-slate-50 border border-slate-200/80 rounded-md px-2.5 py-2">
+                    Wire <code>out</code> to <code>UART.tx_data</code>, <code>Logger.in</code>, <code>BLE_NUS.tx</code>, <code>MsgQ.put</code>, or <code>Zbus.pub</code>. Optionally wire a timer or button to <code>trig</code> to transmit on each event.
                   </div>
                 </>
               )}
@@ -913,6 +1070,8 @@ export function PinPlannerSidebar({
                   <GpioSelect
                     label="SDA Pin (TWIM_SDA)"
                     value={String(selectedNode.properties.sdaPin ?? 'P0.20')}
+                    pinMappings={pinMappings}
+                    currentNodeId={selectedNode.id}
                     onChange={(sdaPin) =>
                       onUpdateNodeProperty(selectedNode.id, {
                         properties: { ...selectedNode.properties, sdaPin },
@@ -922,30 +1081,55 @@ export function PinPlannerSidebar({
                   <GpioSelect
                     label="SCL Pin (TWIM_SCL)"
                     value={String(selectedNode.properties.sclPin ?? 'P0.22')}
+                    pinMappings={pinMappings}
+                    currentNodeId={selectedNode.id}
                     onChange={(sclPin) =>
                       onUpdateNodeProperty(selectedNode.id, {
                         properties: { ...selectedNode.properties, sclPin },
                       })
                     }
                   />
-                  <div className="space-y-1">
-                    <label className="block text-[11px] font-medium text-slate-600">Bus Speed</label>
-                    <select
-                      value={String(selectedNode.properties.speedKhz ?? 400)}
-                      onChange={(e) =>
-                        onUpdateNodeProperty(selectedNode.id, {
-                          properties: {
-                            ...selectedNode.properties,
-                            speedKhz: Number(e.target.value),
-                            clockFrequency: Number(e.target.value) === 400 ? 'I2C_BITRATE_FAST' : 'I2C_BITRATE_STANDARD',
-                          },
-                        })
-                      }
-                      className="w-full h-[30px] px-2.5 rounded-md border border-[#E2E8F0] bg-white font-mono text-[11.5px]"
-                    >
-                      <option value="100">100 kHz (Standard)</option>
-                      <option value="400">400 kHz (Fast)</option>
-                    </select>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-medium text-slate-600">Bus Speed</label>
+                      <select
+                        value={String(selectedNode.properties.speedKhz ?? 400)}
+                        onChange={(e) => {
+                          const speed = Number(e.target.value);
+                          onUpdateNodeProperty(selectedNode.id, {
+                            properties: {
+                              ...selectedNode.properties,
+                              speedKhz: speed,
+                              clockFrequency:
+                                speed >= 1000
+                                  ? 'I2C_BITRATE_FAST_PLUS'
+                                  : speed === 400
+                                  ? 'I2C_BITRATE_FAST'
+                                  : 'I2C_BITRATE_STANDARD',
+                            },
+                          });
+                        }}
+                        className="w-full h-[30px] px-2 rounded-md border border-[#E2E8F0] bg-white font-mono text-[11px]"
+                      >
+                        <option value="100">100 kHz</option>
+                        <option value="400">400 kHz</option>
+                        <option value="1000">1000 kHz</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-medium text-slate-600">Slave Addr (hex)</label>
+                      <input
+                        type="text"
+                        value={String(selectedNode.properties.slaveAddr ?? '0x48')}
+                        placeholder="0x48"
+                        onChange={(e) =>
+                          onUpdateNodeProperty(selectedNode.id, {
+                            properties: { ...selectedNode.properties, slaveAddr: e.target.value },
+                          })
+                        }
+                        className="w-full h-[30px] px-2 rounded-md border border-[#E2E8F0] bg-white font-mono text-[11px] tabular-nums"
+                      />
+                    </div>
                   </div>
                   <div className="p-2 rounded bg-sky-50 border border-sky-200 text-[10px] text-sky-800 flex items-start gap-1.5">
                     <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
@@ -961,6 +1145,8 @@ export function PinPlannerSidebar({
                   <GpioSelect
                     label="SCK Pin (SPIM_SCK)"
                     value={String(selectedNode.properties.sckPin ?? 'P1.15')}
+                    pinMappings={pinMappings}
+                    currentNodeId={selectedNode.id}
                     onChange={(sckPin) =>
                       onUpdateNodeProperty(selectedNode.id, {
                         properties: { ...selectedNode.properties, sckPin },
@@ -970,6 +1156,8 @@ export function PinPlannerSidebar({
                   <GpioSelect
                     label="MOSI Pin (SPIM_MOSI)"
                     value={String(selectedNode.properties.mosiPin ?? 'P1.13')}
+                    pinMappings={pinMappings}
+                    currentNodeId={selectedNode.id}
                     onChange={(mosiPin) =>
                       onUpdateNodeProperty(selectedNode.id, {
                         properties: { ...selectedNode.properties, mosiPin },
@@ -979,6 +1167,8 @@ export function PinPlannerSidebar({
                   <GpioSelect
                     label="MISO Pin (SPIM_MISO)"
                     value={String(selectedNode.properties.misoPin ?? 'P1.11')}
+                    pinMappings={pinMappings}
+                    currentNodeId={selectedNode.id}
                     onChange={(misoPin) =>
                       onUpdateNodeProperty(selectedNode.id, {
                         properties: { ...selectedNode.properties, misoPin },
@@ -988,6 +1178,8 @@ export function PinPlannerSidebar({
                   <GpioSelect
                     label="CS Pin (GPIO_ACTIVE_LOW)"
                     value={String(selectedNode.properties.csPin ?? 'P0.11')}
+                    pinMappings={pinMappings}
+                    currentNodeId={selectedNode.id}
                     onChange={(csPin) =>
                       onUpdateNodeProperty(selectedNode.id, {
                         properties: { ...selectedNode.properties, csPin },
@@ -1011,6 +1203,8 @@ export function PinPlannerSidebar({
                       ? selectedNode.gpioPin ?? String(selectedNode.properties.gpioPin ?? 'P0.17')
                       : String(selectedNode.properties.gpioPin ?? 'P0.15')
                   }
+                  pinMappings={pinMappings}
+                  currentNodeId={selectedNode.id}
                   onChange={(gpioPin) =>
                     onUpdateNodeProperty(selectedNode.id, {
                       gpioPin: selectedNode.type === 'pin' ? gpioPin : undefined,
@@ -1029,6 +1223,8 @@ export function PinPlannerSidebar({
                   <GpioSelect
                     label="Phase A Pin"
                     value={String(selectedNode.properties.pinA ?? 'P1.04')}
+                    pinMappings={pinMappings}
+                    currentNodeId={selectedNode.id}
                     onChange={(pinA) =>
                       onUpdateNodeProperty(selectedNode.id, {
                         properties: { ...selectedNode.properties, pinA },
@@ -1038,6 +1234,8 @@ export function PinPlannerSidebar({
                   <GpioSelect
                     label="Phase B Pin"
                     value={String(selectedNode.properties.pinB ?? 'P1.06')}
+                    pinMappings={pinMappings}
+                    currentNodeId={selectedNode.id}
                     onChange={(pinB) =>
                       onUpdateNodeProperty(selectedNode.id, {
                         properties: { ...selectedNode.properties, pinB },
@@ -1052,6 +1250,8 @@ export function PinPlannerSidebar({
                   <GpioSelect
                     label="PDM CLK Pin"
                     value={String(selectedNode.properties.clkPin ?? 'P1.04')}
+                    pinMappings={pinMappings}
+                    currentNodeId={selectedNode.id}
                     onChange={(clkPin) =>
                       onUpdateNodeProperty(selectedNode.id, {
                         properties: { ...selectedNode.properties, clkPin },
@@ -1061,6 +1261,8 @@ export function PinPlannerSidebar({
                   <GpioSelect
                     label="PDM DIN Pin"
                     value={String(selectedNode.properties.dinPin ?? 'P1.06')}
+                    pinMappings={pinMappings}
+                    currentNodeId={selectedNode.id}
                     onChange={(dinPin) =>
                       onUpdateNodeProperty(selectedNode.id, {
                         properties: { ...selectedNode.properties, dinPin },
@@ -1075,6 +1277,8 @@ export function PinPlannerSidebar({
                   <GpioSelect
                     label="I2S SCK Pin"
                     value={String(selectedNode.properties.sckPin ?? 'P1.15')}
+                    pinMappings={pinMappings}
+                    currentNodeId={selectedNode.id}
                     onChange={(sckPin) =>
                       onUpdateNodeProperty(selectedNode.id, {
                         properties: { ...selectedNode.properties, sckPin },
@@ -1084,6 +1288,8 @@ export function PinPlannerSidebar({
                   <GpioSelect
                     label="I2S LRCK Pin"
                     value={String(selectedNode.properties.lrckPin ?? 'P1.13')}
+                    pinMappings={pinMappings}
+                    currentNodeId={selectedNode.id}
                     onChange={(lrckPin) =>
                       onUpdateNodeProperty(selectedNode.id, {
                         properties: { ...selectedNode.properties, lrckPin },
@@ -1093,6 +1299,8 @@ export function PinPlannerSidebar({
                   <GpioSelect
                     label="I2S SDOUT Pin"
                     value={String(selectedNode.properties.sdoutPin ?? 'P1.11')}
+                    pinMappings={pinMappings}
+                    currentNodeId={selectedNode.id}
                     onChange={(sdoutPin) =>
                       onUpdateNodeProperty(selectedNode.id, {
                         properties: { ...selectedNode.properties, sdoutPin },
@@ -1280,12 +1488,14 @@ export function PinPlannerSidebar({
                       'clockFrequency',
                       'gain',
                       'boardLabel',
-                      'txMessage',
+                      'text',
+                      'appendCrlf',
                       'loopMode',
                       'condition',
                       'delayMs',
                       'maxIterations',
                       'label',
+                      'slaveAddr',
                     ].includes(k) && !(k === 'frequencyHz' && selectedNode.type === 'pwm')
                 )
                 .map(([key, val]) => {
@@ -1385,19 +1595,44 @@ export function PinPlannerSidebar({
                           <span>{val ? 'Enabled' : 'Disabled'}</span>
                         </label>
                       ) : (
-                        <input
-                          type={typeof val === 'number' ? 'number' : 'text'}
-                          value={String(val)}
-                          onChange={(e) =>
-                            onUpdateNodeProperty(selectedNode.id, {
-                              properties: {
-                                ...selectedNode.properties,
-                                [key]: typeof val === 'number' ? Number(e.target.value) || 0 : e.target.value,
-                              },
-                            })
-                          }
-                          className="w-full h-[28px] px-2 rounded-md border border-[#E2E8F0] bg-white font-mono text-[11px] text-[#0F172A] tabular-nums"
-                        />
+                        <>
+                          <input
+                            type={typeof val === 'number' ? 'number' : 'text'}
+                            value={String(val)}
+                            onChange={(e) =>
+                              onUpdateNodeProperty(selectedNode.id, {
+                                properties: {
+                                  ...selectedNode.properties,
+                                  [key]: typeof val === 'number' ? Number(e.target.value) || 0 : e.target.value,
+                                },
+                              })
+                            }
+                            className="w-full h-[28px] px-2 rounded-md border border-[#E2E8F0] bg-white font-mono text-[11px] text-[#0F172A] tabular-nums"
+                          />
+                          {(() => {
+                            const num = Number(val);
+                            let warn: string | null = null;
+                            if (key === 'baudRate' && (num < 1200 || num > 1000000)) {
+                              warn = 'Recommended range: 1200–1,000,000 bps.';
+                            } else if (key === 'stackSize' && (num < 256 || num > 65536)) {
+                              warn = 'Recommended range: 256–65,536 bytes.';
+                            } else if (key === 'msgSizeBytes' && (num < 4 || num % 4 !== 0)) {
+                              warn = 'k_msgq requires multiple of 4 bytes (>= 4) for ARM alignment.';
+                            } else if (
+                              selectedNode.type === 'servo' &&
+                              (key === 'minPulseUs' || key === 'maxPulseUs') &&
+                              Number(selectedNode.properties.minPulseUs ?? 500) >= Number(selectedNode.properties.maxPulseUs ?? 2500)
+                            ) {
+                              warn = 'minPulseUs must be strictly less than maxPulseUs.';
+                            }
+                            return warn ? (
+                              <div className="text-[9.5px] text-amber-700 flex items-center gap-1">
+                                <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                                <span>{warn}</span>
+                              </div>
+                            ) : null;
+                          })()}
+                        </>
                       )}
                     </div>
                   );

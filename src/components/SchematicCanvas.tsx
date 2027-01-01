@@ -3,23 +3,24 @@ import type React from 'react';
 import {
   Activity,
   AlertTriangle,
-  Cpu,
-  LayoutGrid,
+  ChevronDown,
+  ChevronRight,
   Maximize2,
   Minus,
   MousePointer2,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Search,
-  SlidersVertical,
   Trash2,
   Waypoints,
   X,
 } from 'lucide-react';
 import {
   COMPONENT_LIBRARY,
+  EXPOSED_GPIO_PADS,
   LIBRARY_GROUPS,
   SIGNAL_COLORS,
-  TARGET_BOARD_NAME,
   type ComponentTemplate,
   type LibraryGroup,
 } from '../data/componentLibrary';
@@ -50,8 +51,10 @@ interface SchematicCanvasProps {
   onDoubleClickNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onChangeCanvas: (next: CanvasState, persist?: boolean) => void;
-  onToggleGrid: () => void;
-  onToggleSnap: () => void;
+  onToggleGrid?: () => void;
+  onToggleSnap?: () => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
 }
 
 export function SchematicCanvas({
@@ -64,21 +67,39 @@ export function SchematicCanvas({
   onDoubleClickNode,
   onDeleteNode,
   onChangeCanvas,
-  onToggleGrid,
-  onToggleSnap,
+  onUndo,
+  onRedo,
 }: SchematicCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [toolMode, setToolMode] = useState<ToolMode>('select');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
-  const [activeDrawer, setActiveDrawer] = useState<'palette' | 'mcu' | 'constraints' | null>(null);
   const [libSearch, setLibSearch] = useState('');
-  const [libGroup, setLibGroup] = useState<'All' | LibraryGroup>('All');
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [leftSidebarCollapsed, setLeftSidebarCollapsed] = useState(false);
   const [activeWirePort, setActiveWirePort] = useState<{ nodeId: string; portId: string } | null>(null);
+  const [pointerWorldPos, setPointerWorldPos] = useState<{ x: number; y: number } | null>(null);
   const [wireError, setWireError] = useState<{ code: string; message: string } | null>(null);
   const wireErrorTimerRef = useRef<number | null>(null);
+  const seqRef = useRef(0);
   const [probedEdge, setProbedEdge] = useState<{ edge: SchematicEdge; x: number; y: number } | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
+  const [pendingDeleteIds, setPendingDeleteIds] = useState<string[] | null>(null);
+  const clipboardRef = useRef<{ nodes: SchematicNode[]; edges: SchematicEdge[] } | null>(null);
+
+  useEffect(() => {
+    const validIds = new Set(canvasState.nodes.map((n) => n.id));
+    setSelectedNodeIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+    setPendingDeleteIds((prev) => {
+      if (!prev) return null;
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === 0 ? null : next.length === prev.length ? prev : next;
+    });
+  }, [canvasState.nodes]);
 
   const [dragging, setDragging] = useState<{
     nodeId: string;
@@ -88,6 +109,7 @@ export function SchematicCanvas({
     origY: number;
     isFrame?: boolean;
     containedOrigins?: Record<string, { x: number; y: number }>;
+    multiOrigins?: Record<string, { x: number; y: number }>;
   } | null>(null);
 
   const [resizing, setResizing] = useState<{
@@ -198,8 +220,27 @@ export function SchematicCanvas({
         const dx = (e.clientX - resizing.startClientX) / viewport.zoom;
         const dy = (e.clientY - resizing.startClientY) / viewport.zoom;
         const step = snapToGrid ? 16 : 1;
-        const nextW = Math.max(192, Math.round((resizing.origW + dx) / step) * step);
-        const nextH = Math.max(112, Math.round((resizing.origH + dy) / step) * step);
+        let minW = 192;
+        let minH = 112;
+        const frame = canvasState.nodes.find((n) => n.id === resizing.nodeId);
+        if (frame && frame.category === 'frame') {
+          for (const other of canvasState.nodes) {
+            if (other.id === frame.id || other.category === 'frame') continue;
+            const cx = other.x + other.width / 2;
+            const cy = other.y + other.height / 2;
+            if (
+              cx >= frame.x &&
+              cx <= frame.x + resizing.origW &&
+              cy >= frame.y &&
+              cy <= frame.y + resizing.origH
+            ) {
+              minW = Math.max(minW, other.x + other.width - frame.x + 16);
+              minH = Math.max(minH, other.y + other.height - frame.y + 16);
+            }
+          }
+        }
+        const nextW = Math.max(minW, Math.round((resizing.origW + dx) / step) * step);
+        const nextH = Math.max(minH, Math.round((resizing.origH + dy) / step) * step);
 
         onChangeCanvas(
           {
@@ -224,12 +265,21 @@ export function SchematicCanvas({
             movedIds.add(cid);
           }
         }
+        if (dragging.multiOrigins) {
+          for (const mid of Object.keys(dragging.multiOrigins)) {
+            movedIds.add(mid);
+          }
+        }
 
         onChangeCanvas(
           {
             ...canvasState,
             nodes: canvasState.nodes.map((n) => {
               if (n.id === dragging.nodeId) return { ...n, x: nextX, y: nextY };
+              const multiOrigin = dragging.multiOrigins?.[n.id];
+              if (multiOrigin) {
+                return { ...n, x: multiOrigin.x + deltaX, y: multiOrigin.y + deltaY };
+              }
               const origin = dragging.containedOrigins?.[n.id];
               if (dragging.isFrame && origin) {
                 return { ...n, x: origin.x + deltaX, y: origin.y + deltaY };
@@ -294,9 +344,122 @@ export function SchematicCanvas({
       }
       if (e.key === 'Escape') {
         setActiveWirePort(null);
+        setPointerWorldPos(null);
         setWireError(null);
         setProbedEdge(null);
         setToolMode('select');
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) onRedo?.();
+        else onUndo?.();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        onRedo?.();
+        return;
+      }
+      if (e.key.toLowerCase() === 'f' || e.key === '0') {
+        const el = containerRef.current;
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          const zoom = Math.max(
+            0.55,
+            Math.min(1.15, Number(Math.min((rect.width - 80) / bounds.width, (rect.height - 100) / bounds.height).toFixed(2)))
+          );
+          onChangeCanvas({ ...canvasState, viewport: { x: 16, y: 12, zoom } }, false);
+        }
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
+        const targets = selectedNodeIds.length > 0 ? selectedNodeIds : selectedNodeId ? [selectedNodeId] : [];
+        if (targets.length === 0) return;
+        const idSet = new Set(targets);
+        const copiedNodes = canvasState.nodes.filter((n) => idSet.has(n.id)).map((n) => ({
+          ...n,
+          ports: n.ports.map((p) => ({ ...p })),
+          properties: { ...n.properties },
+        }));
+        const copiedEdges = canvasState.edges
+          .filter((ed) => idSet.has(ed.source) && idSet.has(ed.target))
+          .map((ed) => ({ ...ed }));
+        clipboardRef.current = { nodes: copiedNodes, edges: copiedEdges };
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v') {
+        const clip = clipboardRef.current;
+        if (!clip || clip.nodes.length === 0) return;
+        e.preventDefault();
+        const usedNames = new Set(canvasState.nodes.map((n) => n.instanceName));
+        const usedGpios = new Set<string>();
+        for (const n of canvasState.nodes) {
+          if (n.gpioPin) usedGpios.add(n.gpioPin);
+        }
+        const idMap = new Map<string, string>();
+        const pastedNodes: SchematicNode[] = clip.nodes.map((orig) => {
+          seqRef.current += 1;
+          const newId = `${orig.type}_${Date.now().toString(36)}_${seqRef.current}`;
+          idMap.set(orig.id, newId);
+          let suffix = 2;
+          let nextName = `${orig.instanceName}_copy`;
+          while (usedNames.has(nextName)) {
+            nextName = `${orig.instanceName}_${suffix}`;
+            suffix += 1;
+          }
+          usedNames.add(nextName);
+          let nextGpio = orig.gpioPin;
+          let nextBoardLabel = orig.boardLabel;
+          let nextSubtitle = nextName;
+          if (orig.type === 'pin') {
+            const free = EXPOSED_GPIO_PADS.find((p) => p.gpioPin && !usedGpios.has(p.gpioPin));
+            if (free) {
+              nextGpio = free.gpioPin;
+              nextBoardLabel = free.boardLabel;
+              usedGpios.add(free.gpioPin);
+            }
+            nextSubtitle = `${nextGpio ?? ''} / ${nextBoardLabel ?? ''}`;
+          }
+          return {
+            ...orig,
+            id: newId,
+            instanceName: nextName,
+            title: orig.type === 'pin' ? nextName : orig.title,
+            subtitle: nextSubtitle,
+            gpioPin: nextGpio,
+            boardLabel: nextBoardLabel,
+            x: orig.x + 32,
+            y: orig.y + 32,
+            ports: orig.ports.map((p) => ({ ...p })),
+            properties: orig.type === 'pin' && nextGpio
+              ? { ...orig.properties, gpioPin: nextGpio, boardLabel: nextBoardLabel ?? '' }
+              : { ...orig.properties },
+          };
+        });
+        const pastedEdges: SchematicEdge[] = clip.edges
+          .filter((ed) => idMap.has(ed.source) && idMap.has(ed.target))
+          .map((ed) => {
+            seqRef.current += 1;
+            return {
+              ...ed,
+              id: `e_${Date.now().toString(36)}_${seqRef.current}`,
+              source: idMap.get(ed.source)!,
+              target: idMap.get(ed.target)!,
+              waypoints: undefined,
+            };
+          });
+        onChangeCanvas(
+          {
+            ...canvasState,
+            nodes: [...canvasState.nodes, ...pastedNodes],
+            edges: [...canvasState.edges, ...pastedEdges],
+          },
+          true
+        );
+        const newIds = pastedNodes.map((n) => n.id);
+        setSelectedNodeIds(newIds);
+        onSelectNode(newIds[0] ?? null);
+        return;
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selectedEdgeId) {
@@ -305,8 +468,17 @@ export function SchematicCanvas({
             true
           );
           setSelectedEdgeId(null);
-        } else if (selectedNodeId) {
-          onDeleteNode(selectedNodeId);
+        } else {
+          const targets = selectedNodeIds.length > 0 ? selectedNodeIds : selectedNodeId ? [selectedNodeId] : [];
+          if (targets.length === 0) return;
+          const idSet = new Set(targets);
+          const hasAttachedWires = canvasState.edges.some((ed) => idSet.has(ed.source) || idSet.has(ed.target));
+          if (targets.length > 1 || hasAttachedWires) {
+            setPendingDeleteIds(targets);
+          } else {
+            onDeleteNode(targets[0]);
+            setSelectedNodeIds([]);
+          }
         }
       }
     };
@@ -322,7 +494,7 @@ export function SchematicCanvas({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [selectedEdgeId, selectedNodeId, canvasState, onChangeCanvas, onDeleteNode]);
+  }, [selectedEdgeId, selectedNodeId, selectedNodeIds, canvasState, bounds, onChangeCanvas, onDeleteNode, onSelectNode, onUndo, onRedo]);
 
   const handleMouseDownNode = (e: React.MouseEvent, node: SchematicNode) => {
     // Allow middle-button or Space+left drag to pan even starting over a node
@@ -339,11 +511,26 @@ export function SchematicCanvas({
     }
     if (e.button !== 0) return;
     e.stopPropagation();
-    onSelectNode(node.id);
+    setPendingDeleteIds(null);
+    let nextSelected: string[];
+    if (e.shiftKey) {
+      nextSelected = selectedNodeIds.includes(node.id)
+        ? selectedNodeIds.filter((id) => id !== node.id)
+        : [...new Set([...selectedNodeIds, ...(selectedNodeId ? [selectedNodeId] : []), node.id])];
+      setSelectedNodeIds(nextSelected);
+      onSelectNode(nextSelected[nextSelected.length - 1] ?? null);
+    } else if (selectedNodeIds.length > 1 && selectedNodeIds.includes(node.id)) {
+      nextSelected = selectedNodeIds;
+      onSelectNode(node.id);
+    } else {
+      nextSelected = [node.id];
+      setSelectedNodeIds([node.id]);
+      onSelectNode(node.id);
+    }
     setSelectedEdgeId(null);
     setProbedEdge(null);
 
-    if (toolMode === 'select') {
+    if (toolMode === 'select' && !e.shiftKey) {
       const isFrame = node.category === 'frame';
       const containedOrigins: Record<string, { x: number; y: number }> = {};
       if (isFrame) {
@@ -356,6 +543,14 @@ export function SchematicCanvas({
           }
         }
       }
+      const multiOrigins: Record<string, { x: number; y: number }> = {};
+      if (nextSelected.length > 1) {
+        for (const sid of nextSelected) {
+          if (sid === node.id) continue;
+          const sn = nodes.find((x) => x.id === sid);
+          if (sn) multiOrigins[sid] = { x: sn.x, y: sn.y };
+        }
+      }
       setDragging({
         nodeId: node.id,
         startClientX: e.clientX,
@@ -364,6 +559,7 @@ export function SchematicCanvas({
         origY: node.y,
         isFrame,
         containedOrigins: isFrame ? containedOrigins : undefined,
+        multiOrigins: Object.keys(multiOrigins).length > 0 ? multiOrigins : undefined,
       });
     }
   };
@@ -391,6 +587,8 @@ export function SchematicCanvas({
       setActiveWirePort(null);
       setProbedEdge(null);
       setSelectedEdgeId(null);
+      setSelectedNodeIds([]);
+      setPendingDeleteIds(null);
       onSelectNode(null);
     }
     setPanning({
@@ -450,8 +648,9 @@ export function SchematicCanvas({
       if (!exists) {
         // Normalize edge direction to flow out -> in whenever possible
         const shouldSwap = srcPort.direction === 'in' && port.direction === 'out';
+        seqRef.current += 1;
         const newEdge: SchematicEdge = {
-          id: `e_${Date.now().toString(36)}`,
+          id: `e_${Date.now().toString(36)}_${seqRef.current}`,
           source: shouldSwap ? node.id : srcNode.id,
           sourcePort: shouldSwap ? port.id : srcPort.id,
           target: shouldSwap ? srcNode.id : node.id,
@@ -461,6 +660,7 @@ export function SchematicCanvas({
         onChangeCanvas({ ...canvasState, edges: [...edges, newEdge] }, true);
       }
       setActiveWirePort(null);
+      setPointerWorldPos(null);
     }
   };
 
@@ -490,15 +690,29 @@ export function SchematicCanvas({
     const instanceName =
       template.category === 'frame' && existingCount === 0 ? baseName : `${baseName}_${existingCount + 1}`;
 
+    seqRef.current += 1;
+    let chosenPad: (typeof EXPOSED_GPIO_PADS)[number] | undefined;
+    if (template.type === 'pin') {
+      const usedGpios = new Set<string>();
+      for (const n of nodes) {
+        if (n.gpioPin) usedGpios.add(n.gpioPin);
+        for (const k of ['gpioPin', 'txPin', 'rxPin', 'sdaPin', 'sclPin', 'sckPin', 'mosiPin', 'misoPin', 'csPin', 'pinA', 'pinB', 'clkPin', 'dinPin', 'lrckPin', 'sdoutPin']) {
+          const v = n.properties[k];
+          if (typeof v === 'string' && /^P[01]\.\d{2}$/.test(v)) usedGpios.add(v);
+        }
+      }
+      chosenPad = EXPOSED_GPIO_PADS.find((p) => p.gpioPin && !usedGpios.has(p.gpioPin)) ?? EXPOSED_GPIO_PADS[0];
+    }
+
     const newNode: SchematicNode = {
-      id: `${template.type}_${Date.now().toString(36)}`,
+      id: `${template.type}_${Date.now().toString(36)}_${seqRef.current}`,
       type: template.type,
       category: template.category,
       title: template.label,
-      subtitle: template.type === 'pin' ? 'P0.17 / D2' : instanceName,
+      subtitle: chosenPad ? `${chosenPad.gpioPin} / ${chosenPad.boardLabel}` : instanceName,
       instanceName,
-      gpioPin: template.type === 'pin' ? 'P0.17' : undefined,
-      boardLabel: template.type === 'pin' ? 'D2' : undefined,
+      gpioPin: chosenPad?.gpioPin,
+      boardLabel: chosenPad?.boardLabel,
       pinSide: template.type === 'pin' ? 'left' : undefined,
       x: Math.round((360 - viewport.x) / viewport.zoom / 16) * 16 + (existingCount % 5) * 32,
       y: Math.round((200 - viewport.y) / viewport.zoom / 16) * 16 + (existingCount % 5) * 32,
@@ -506,26 +720,35 @@ export function SchematicCanvas({
       height: template.defaultHeight,
       caption: template.caption,
       ports: template.ports.map((p) => ({ ...p })),
-      properties: { ...template.defaultProperties },
+      properties: chosenPad
+        ? { ...template.defaultProperties, gpioPin: chosenPad.gpioPin, boardLabel: chosenPad.boardLabel }
+        : { ...template.defaultProperties },
     };
 
     onChangeCanvas({ ...canvasState, nodes: [...nodes, newNode] }, true);
     onSelectNode(newNode.id);
   };
 
-  const filteredLibrary = useMemo(() => {
+  const groupedLibrary = useMemo(() => {
     const q = libSearch.trim().toLowerCase();
-    return COMPONENT_LIBRARY.filter((c) => {
-      if (libGroup !== 'All' && c.group !== libGroup) return false;
-      if (!q) return true;
-      return (
-        c.label.toLowerCase().includes(q) ||
-        c.description.toLowerCase().includes(q) ||
-        c.group.toLowerCase().includes(q) ||
-        (c.kconfigHint?.toLowerCase().includes(q) ?? false)
-      );
-    });
-  }, [libSearch, libGroup]);
+    return LIBRARY_GROUPS.map((group) => {
+      const items = COMPONENT_LIBRARY.filter((c) => {
+        if (c.group !== group) return false;
+        if (!q) return true;
+        return (
+          c.label.toLowerCase().includes(q) ||
+          c.description.toLowerCase().includes(q) ||
+          c.group.toLowerCase().includes(q) ||
+          (c.kconfigHint?.toLowerCase().includes(q) ?? false)
+        );
+      });
+      return { group, items };
+    }).filter((entry) => entry.items.length > 0);
+  }, [libSearch]);
+
+  const toggleGroup = (group: LibraryGroup) => {
+    setCollapsedGroups((prev) => ({ ...prev, [group]: !prev[group] }));
+  };
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -542,34 +765,192 @@ export function SchematicCanvas({
     return [...existing, ...catalog];
   }, [searchQuery, nodes]);
 
-  // Valid junction dots where the SAME net splits
+  // Valid junction dots derived from routedPaths where the SAME source:sourcePort splits
   const junctions = useMemo(() => {
     const map = new Map<string, { x: number; y: number; color: string; count: number }>();
     for (const edge of edges) {
-      if (edge.waypoints && edge.waypoints.length > 0) {
-        const key = `${edge.source}:${edge.sourcePort}@${edge.waypoints[0].x},${edge.waypoints[0].y}`;
+      const pts = routedPaths.get(edge.id);
+      if (!pts || pts.length < 2) continue;
+      // Record vertices where multiple routed edges from the same source pin share a branch point
+      const seenForEdge = new Set<string>();
+      const branchPts = pts.slice(1, pts.length - 1);
+      for (const pt of branchPts) {
+        const key = `${edge.source}:${edge.sourcePort}@${Math.round(pt.x)},${Math.round(pt.y)}`;
+        if (seenForEdge.has(key)) continue;
+        seenForEdge.add(key);
         const prev = map.get(key);
         if (prev) prev.count += 1;
         else
           map.set(key, {
-            x: edge.waypoints[0].x,
-            y: edge.waypoints[0].y,
+            x: Math.round(pt.x),
+            y: Math.round(pt.y),
             color: SIGNAL_COLORS[edge.signalType],
             count: 1,
           });
       }
     }
     return Array.from(map.values()).filter((j) => j.count >= 2);
-  }, [edges]);
+  }, [edges, routedPaths]);
+
+  const activeWireOrigin = useMemo(() => {
+    if (!activeWirePort) return null;
+    const srcNode = nodes.find((n) => n.id === activeWirePort.nodeId);
+    const srcPort = srcNode?.ports.find((p) => p.id === activeWirePort.portId);
+    const pos = srcNode ? getPortPosition(srcNode, activeWirePort.portId) : null;
+    if (!srcPort || !pos) return null;
+    return { x: pos.x, y: pos.y, color: SIGNAL_COLORS[srcPort.signalType] };
+  }, [activeWirePort, nodes]);
 
   return (
-    <div
-      ref={containerRef}
-      onMouseDown={handleCanvasMouseDown}
-      className={`relative flex-1 h-full overflow-hidden bg-[#FCFDFF] ${
-        panning ? 'cursor-grabbing' : spacePressed ? 'cursor-grab' : toolMode === 'wire' ? 'cursor-crosshair' : 'cursor-default'
-      }`}
-    >
+    <div className="flex-1 flex h-full min-w-0 overflow-hidden">
+      {/* Docked Left Sidebar: Collapsible Zephyr Component Library */}
+      {leftSidebarCollapsed ? (
+        <aside
+          className="w-[38px] shrink-0 h-full bg-[#F8FAFC] border-r border-[#E2E8F0] flex flex-col items-center py-2.5 gap-3 select-none z-20"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => setLeftSidebarCollapsed(false)}
+            title="Expand Component Library"
+            aria-label="Expand Component Library"
+            className="w-[26px] h-[26px] rounded-md border border-[#E2E8F0] bg-white hover:bg-sky-50 hover:border-[#66A9DC] text-slate-600 hover:text-[#0070C5] flex items-center justify-center transition-colors"
+          >
+            <PanelLeftOpen className="w-3.5 h-3.5" strokeWidth={1.75} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setLeftSidebarCollapsed(false)}
+            title="Expand Component Library"
+            className="w-full flex items-start justify-center pt-1 text-[10.5px] font-semibold tracking-wider uppercase text-slate-400 hover:text-[#0070C5] transition-colors"
+          >
+            <span className="[writing-mode:vertical-rl] rotate-180 whitespace-nowrap">
+              Components ({COMPONENT_LIBRARY.length})
+            </span>
+          </button>
+        </aside>
+      ) : (
+      <aside
+        className="w-[260px] shrink-0 h-full bg-white border-r border-[#E2E8F0] flex flex-col select-none z-20"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <div className="px-3.5 py-2.5 border-b border-[#E2E8F0] flex items-center justify-between gap-2 bg-[#F8FAFC] shrink-0">
+          <div className="min-w-0">
+            <h2 className="text-[12.5px] font-semibold text-[#0F172A] truncate">Component Library</h2>
+            <p className="text-[10.5px] text-slate-500 font-mono tabular-nums">
+              {COMPONENT_LIBRARY.length} blocks · {LIBRARY_GROUPS.length} groups
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLeftSidebarCollapsed(true)}
+            title="Collapse Component Library"
+            aria-label="Collapse Component Library"
+            className="w-[26px] h-[26px] rounded-md border border-transparent hover:border-[#E2E8F0] hover:bg-white text-slate-500 hover:text-[#0F172A] flex items-center justify-center shrink-0 transition-colors"
+          >
+            <PanelLeftClose className="w-3.5 h-3.5" strokeWidth={1.75} />
+          </button>
+        </div>
+
+        <div className="p-2 border-b border-[#E2E8F0] bg-white shrink-0">
+          <div className="h-[30px] px-2.5 rounded-md border border-[#E2E8F0] flex items-center gap-1.5 bg-[#FCFDFF] focus-within:border-[#0070C5]">
+            <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" strokeWidth={1.75} />
+            <input
+              value={libSearch}
+              onChange={(e) => setLibSearch(e.target.value)}
+              placeholder="Search components..."
+              className="w-full text-[11.5px] text-slate-800 placeholder:text-slate-400 focus:outline-none bg-transparent"
+            />
+            {libSearch && (
+              <button
+                type="button"
+                onClick={() => setLibSearch('')}
+                className="text-slate-400 hover:text-slate-700"
+                aria-label="Clear component filter"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-2 py-2 space-y-1.5">
+          {groupedLibrary.length === 0 ? (
+            <div className="px-3 py-6 text-center text-[11.5px] text-slate-400">
+              No components match &ldquo;{libSearch}&rdquo;
+            </div>
+          ) : (
+            groupedLibrary.map(({ group, items }) => {
+              const isFiltering = libSearch.trim().length > 0;
+              const isOpen = isFiltering || !collapsedGroups[group];
+              return (
+                <section key={group} className="space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup(group)}
+                    className="w-full px-1.5 py-1 rounded hover:bg-slate-100 flex items-center justify-between text-left transition-colors"
+                  >
+                    <span className="flex items-center gap-1 min-w-0">
+                      {isOpen ? (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      )}
+                      <span className="text-[11px] font-semibold text-slate-700 truncate">{group}</span>
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400 tabular-nums shrink-0 pl-1">
+                      {items.length}
+                    </span>
+                  </button>
+
+                  {isOpen && (
+                    <div className="pl-1 space-y-0.5">
+                      {items.map((comp) => (
+                        <button
+                          key={comp.type}
+                          type="button"
+                          onClick={() => handleAddComponent(comp)}
+                          title={`${comp.description}${comp.kconfigHint ? ` (${comp.kconfigHint})` : ''} — click to place on canvas`}
+                          className="w-full text-left px-2 py-1.5 rounded-md border border-transparent hover:border-[#66A9DC]/70 hover:bg-[#0070C5]/[0.05] transition-colors flex items-center gap-2 group"
+                        >
+                          <ComponentLibraryIcon type={comp.type} group={comp.group} />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[11.5px] font-medium text-slate-800 group-hover:text-[#0070C5] truncate">
+                              {comp.label}
+                            </div>
+                            <div className="text-[9.5px] text-slate-400 truncate">
+                              {comp.description}
+                            </div>
+                          </div>
+                          <Plus className="w-3 h-3 text-[#0070C5] opacity-0 group-hover:opacity-100 shrink-0 transition-opacity" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              );
+            })
+          )}
+        </div>
+      </aside>
+      )}
+
+      <div
+        ref={containerRef}
+        onMouseDown={handleCanvasMouseDown}
+        onMouseMove={(e) => {
+          if (!activeWirePort) return;
+          const rect = containerRef.current?.getBoundingClientRect();
+          if (!rect) return;
+          setPointerWorldPos({
+            x: Math.round((e.clientX - rect.left - viewport.x) / viewport.zoom),
+            y: Math.round((e.clientY - rect.top - viewport.y) / viewport.zoom),
+          });
+        }}
+        className={`relative flex-1 min-w-0 h-full overflow-hidden bg-[#FCFDFF] ${
+          panning ? 'cursor-grabbing' : spacePressed ? 'cursor-grab' : toolMode === 'wire' ? 'cursor-crosshair' : 'cursor-default'
+        }`}
+      >
       {/* World-locked 16px dot grid — stays pinned to exact (16k, 16m) coords at ANY zoom/pan */}
       {showGrid && (
         <svg
@@ -795,13 +1176,26 @@ export function SchematicCanvas({
           {junctions.map((j) => (
             <circle key={`${j.x}-${j.y}`} cx={j.x} cy={j.y} r="3" fill={j.color} />
           ))}
+
+          {/* Live rubber-band orthogonal wire preview */}
+          {activeWireOrigin && pointerWorldPos && (
+            <path
+              d={`M ${activeWireOrigin.x} ${activeWireOrigin.y} L ${Math.round((activeWireOrigin.x + pointerWorldPos.x) / 2)} ${activeWireOrigin.y} L ${Math.round((activeWireOrigin.x + pointerWorldPos.x) / 2)} ${pointerWorldPos.y} L ${pointerWorldPos.x} ${pointerWorldPos.y}`}
+              fill="none"
+              stroke={activeWireOrigin.color}
+              strokeWidth="1.6"
+              strokeDasharray="5 4"
+              strokeOpacity="0.85"
+              pointerEvents="none"
+            />
+          )}
         </svg>
 
         {componentNodes.map((node) => (
           <SchematicNodeCard
             key={node.id}
             node={node}
-            isSelected={selectedNodeId === node.id}
+            isSelected={selectedNodeId === node.id || selectedNodeIds.includes(node.id)}
             isHighlighted={highlightedNodeId === node.id}
             toolMode={toolMode}
             activeWirePort={activeWirePort}
@@ -964,7 +1358,44 @@ export function SchematicCanvas({
           </div>
         )}
 
-        {(selectedEdgeId || selectedNodeId) && !activeWirePort && (
+        {pendingDeleteIds && pendingDeleteIds.length > 0 && (
+          <div className="h-[30px] px-2.5 rounded-md bg-rose-50 border border-rose-300 text-[11px] text-rose-800 flex items-center gap-2 shadow-sm">
+            <span>
+              Delete {pendingDeleteIds.length} block{pendingDeleteIds.length > 1 ? 's' : ''} &amp; attached wires?
+            </span>
+            <button
+              onClick={() => {
+                const delSet = new Set(pendingDeleteIds);
+                if (pendingDeleteIds.length === 1) {
+                  onDeleteNode(pendingDeleteIds[0]);
+                } else {
+                  onChangeCanvas(
+                    {
+                      ...canvasState,
+                      nodes: canvasState.nodes.filter((n) => !delSet.has(n.id)),
+                      edges: canvasState.edges.filter((ed) => !delSet.has(ed.source) && !delSet.has(ed.target)),
+                    },
+                    true
+                  );
+                  onSelectNode(null);
+                }
+                setSelectedNodeIds([]);
+                setPendingDeleteIds(null);
+              }}
+              className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white font-medium"
+            >
+              Confirm
+            </button>
+            <button
+              onClick={() => setPendingDeleteIds(null)}
+              className="px-1.5 py-0.5 rounded bg-white border border-rose-200 hover:bg-rose-100 text-rose-700"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
+        {(selectedEdgeId || selectedNodeId || selectedNodeIds.length > 0) && !activeWirePort && !pendingDeleteIds && (
           <button
             onClick={() => {
               if (selectedEdgeId) {
@@ -973,207 +1404,33 @@ export function SchematicCanvas({
                   true
                 );
                 setSelectedEdgeId(null);
-              } else if (selectedNodeId) {
-                onDeleteNode(selectedNodeId);
+              } else {
+                const targets = selectedNodeIds.length > 0 ? selectedNodeIds : selectedNodeId ? [selectedNodeId] : [];
+                if (targets.length === 0) return;
+                const idSet = new Set(targets);
+                const hasWires = edges.some((ed) => idSet.has(ed.source) || idSet.has(ed.target));
+                if (targets.length > 1 || hasWires) {
+                  setPendingDeleteIds(targets);
+                } else {
+                  onDeleteNode(targets[0]);
+                  setSelectedNodeIds([]);
+                }
               }
             }}
             className="h-[30px] px-2.5 rounded-md bg-white hover:bg-rose-50 border border-[#E2E8F0] hover:border-rose-200 text-[11.5px] text-slate-600 hover:text-rose-700 flex items-center gap-1 transition-colors"
-            title="Delete selected item (Del)"
+            title="Delete selected item (Del) · Shift+Click multi-select · Ctrl/Cmd+C/V copy-paste"
           >
             <Trash2 className="w-3 h-3" />
-            <span>{selectedEdgeId ? 'Delete Wire' : 'Remove Block'}</span>
+            <span>
+              {selectedEdgeId
+                ? 'Delete Wire'
+                : selectedNodeIds.length > 1
+                ? `Remove ${selectedNodeIds.length} Blocks`
+                : 'Remove Block'}
+            </span>
           </button>
         )}
       </div>
-
-      {/* Floating Left Vertical Toolbar — Strictly NO Folder icon & NO duplicate Settings icon */}
-      <div
-        className="absolute left-3.5 top-1/2 -translate-y-1/2 w-[38px] bg-white border border-[#E2E8F0] rounded-xl shadow-[0_2px_8px_rgba(15,23,42,0.06)] py-2 flex flex-col items-center gap-1 z-30"
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <button
-          onClick={() => setActiveDrawer(activeDrawer === 'palette' ? null : 'palette')}
-          title={`Component Library (${COMPONENT_LIBRARY.length} blocks)`}
-          className={`w-[28px] h-[28px] rounded-lg flex items-center justify-center transition-colors ${
-            activeDrawer === 'palette' ? 'bg-[#E0F2FE] text-[#0284C7]' : 'text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          <LayoutGrid className="w-[15px] h-[15px]" strokeWidth={1.75} />
-        </button>
-        <button
-          onClick={() => setActiveDrawer(activeDrawer === 'mcu' ? null : 'mcu')}
-          title="nRF52840 ProMicro Resources"
-          className={`w-[28px] h-[28px] rounded-lg flex items-center justify-center transition-colors ${
-            activeDrawer === 'mcu' ? 'bg-[#E0F2FE] text-[#0284C7]' : 'text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          <Cpu className="w-[15px] h-[15px]" strokeWidth={1.75} />
-        </button>
-        <button
-          onClick={() => setActiveDrawer(activeDrawer === 'constraints' ? null : 'constraints')}
-          title="Grid & Routing Options"
-          className={`w-[28px] h-[28px] rounded-lg flex items-center justify-center transition-colors ${
-            activeDrawer === 'constraints' ? 'bg-[#E0F2FE] text-[#0284C7]' : 'text-slate-600 hover:bg-slate-100'
-          }`}
-        >
-          <SlidersVertical className="w-[15px] h-[15px]" strokeWidth={1.75} />
-        </button>
-      </div>
-
-      {/* Expandable Left Panel: Full Zephyr Component Library (38+ Hardware & Software Blocks) */}
-      {activeDrawer === 'palette' && (
-        <div
-          onMouseDown={(e) => e.stopPropagation()}
-          className="absolute left-[60px] top-[56px] w-[288px] max-h-[calc(100%-156px)] bg-white border border-[#E2E8F0] rounded-xl shadow-lg overflow-hidden flex flex-col z-30"
-        >
-          <div className="px-3 py-2 border-b border-[#E2E8F0] flex items-center justify-between bg-[#F8FAFC] shrink-0">
-            <div>
-              <div className="text-[12px] font-semibold text-[#0F172A]">Zephyr Component Library</div>
-              <div className="text-[10px] text-slate-500">{COMPONENT_LIBRARY.length} hardware &amp; RTOS blocks</div>
-            </div>
-            <button onClick={() => setActiveDrawer(null)} className="text-slate-400 hover:text-slate-700">
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="p-2 border-b border-[#E2E8F0] space-y-1.5 bg-white shrink-0">
-            <div className="h-[28px] px-2 rounded-md border border-[#E2E8F0] flex items-center gap-1.5 bg-[#FCFDFF]">
-              <Search className="w-3 h-3 text-slate-400" />
-              <input
-                value={libSearch}
-                onChange={(e) => setLibSearch(e.target.value)}
-                placeholder="Filter BLE, SPI, Timer, RTOS..."
-                className="w-full text-[11px] text-slate-800 placeholder:text-slate-400 focus:outline-none bg-transparent"
-              />
-            </div>
-            <div className="flex flex-wrap gap-1">
-              {(['All', ...LIBRARY_GROUPS] as const).map((grp) => (
-                <button
-                  key={grp}
-                  onClick={() => setLibGroup(grp)}
-                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-medium transition-colors ${
-                    libGroup === grp
-                      ? 'bg-[#0F172A] text-white'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
-                >
-                  {grp === 'BLE & Wireless'
-                    ? 'BLE / RF'
-                    : grp === 'RTOS & SDK'
-                    ? 'RTOS'
-                    : grp === 'Clock & Power'
-                    ? 'Clock'
-                    : grp === 'Low Power'
-                    ? 'LowPwr'
-                    : grp === 'GPIO & Timers'
-                    ? 'GPIO'
-                    : grp === 'Analog & Audio'
-                    ? 'Analog'
-                    : grp === 'Wired Comms'
-                    ? 'Comms'
-                    : grp === 'Security & Storage'
-                    ? 'Sec/FS'
-                    : grp === 'OTA & Bootloader'
-                    ? 'OTA'
-                    : grp === 'Digital Logic'
-                    ? 'Logic'
-                    : grp === 'Code & Control'
-                    ? 'Control'
-                    : grp}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="p-2 overflow-y-auto space-y-1.5 flex-1">
-            {filteredLibrary.map((comp) => (
-              <button
-                key={comp.type}
-                onClick={() => handleAddComponent(comp)}
-                className="w-full text-left p-2 rounded-lg border border-slate-200 hover:border-[#66A9DC] hover:bg-[#0070C5]/[0.04] transition-colors flex items-start gap-2.5"
-              >
-                <ComponentLibraryIcon type={comp.type} group={comp.group} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-[11.5px] text-slate-900 truncate">{comp.label}</span>
-                    <span className="text-[9.5px] font-mono text-[#0070C5] shrink-0">+ Place</span>
-                  </div>
-                  <div className="text-[10px] text-slate-500 mt-0.5 leading-snug">{comp.description}</div>
-                  {comp.kconfigHint && (
-                    <div className="text-[9px] font-mono text-slate-400 mt-1 truncate">{comp.kconfigHint}</div>
-                  )}
-                </div>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* MCU Info Drawer */}
-      {activeDrawer === 'mcu' && (
-        <div
-          onMouseDown={(e) => e.stopPropagation()}
-          className="absolute left-[60px] top-[56px] w-[248px] bg-white border border-[#E2E8F0] rounded-xl shadow-lg overflow-hidden z-30"
-        >
-          <div className="px-3 py-2 border-b border-[#E2E8F0] flex items-center justify-between bg-[#F8FAFC]">
-            <span className="text-[12px] font-semibold text-[#0F172A]">{TARGET_BOARD_NAME}</span>
-            <button onClick={() => setActiveDrawer(null)} className="text-slate-400 hover:text-slate-700">
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="p-2.5 space-y-2 text-[11px]">
-            <div className="grid grid-cols-2 gap-1.5 font-mono text-[10.5px] tabular-nums">
-              <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
-                <div className="text-slate-400">Core</div>
-                <div className="text-slate-800 font-medium">M4F 64MHz</div>
-              </div>
-              <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
-                <div className="text-slate-400">Flash</div>
-                <div className="text-slate-800 font-medium">1024 KB</div>
-              </div>
-              <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
-                <div className="text-slate-400">SRAM</div>
-                <div className="text-slate-800 font-medium">256 KB</div>
-              </div>
-              <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
-                <div className="text-slate-400">SAADC Pins</div>
-                <div className="text-slate-800 font-medium">0.02/29/31</div>
-              </div>
-            </div>
-            <div className="text-[10.5px] text-slate-500 pt-1 leading-relaxed">
-              Shared base addrs: <span className="font-mono">i2c0/spi0</span> (0x40003000) and <span className="font-mono">i2c1/spi1</span> (0x40004000).
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Grid & Routing Constraints Drawer */}
-      {activeDrawer === 'constraints' && (
-        <div
-          onMouseDown={(e) => e.stopPropagation()}
-          className="absolute left-[60px] top-[56px] w-[236px] bg-white border border-[#E2E8F0] rounded-xl shadow-lg overflow-hidden z-30"
-        >
-          <div className="px-3 py-2 border-b border-[#E2E8F0] flex items-center justify-between bg-[#F8FAFC]">
-            <span className="text-[12px] font-semibold text-[#0F172A]">Canvas Routing</span>
-            <button onClick={() => setActiveDrawer(null)} className="text-slate-400 hover:text-slate-700">
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="p-3 space-y-2.5 text-[11.5px]">
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-slate-700">Show 16px dot grid</span>
-              <input type="checkbox" checked={showGrid} onChange={onToggleGrid} className="rounded border-slate-300 text-sky-600" />
-            </label>
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-slate-700">Snap blocks to grid</span>
-              <input type="checkbox" checked={snapToGrid} onChange={onToggleSnap} className="rounded border-slate-300 text-sky-600" />
-            </label>
-            <div className="pt-2 border-t border-slate-100 text-[10.5px] text-slate-500">
-              Orthogonal Manhattan routing with live overlap checking and crossing jump markers.
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Bottom-Left Floating Zoom + Minimap */}
       <div
@@ -1196,11 +1453,28 @@ export function SchematicCanvas({
             <Minus className="w-3.5 h-3.5" strokeWidth={1.75} />
           </button>
           <button
-            onClick={() => onChangeCanvas({ ...canvasState, viewport: { x: 0, y: 0, zoom: 1 } }, true)}
-            title="Reset Zoom to 100%"
-            className="w-[32px] h-[24px] rounded hover:bg-slate-100 text-[10px] font-mono text-slate-700 tabular-nums"
+            onClick={() => {
+              const el = containerRef.current;
+              if (!el) return;
+              const rect = el.getBoundingClientRect();
+              const zoom = Math.max(
+                0.35,
+                Math.min(
+                  1.15,
+                  Number(
+                    Math.min((rect.width - 80) / Math.max(1, bounds.width), (rect.height - 100) / Math.max(1, bounds.height)).toFixed(2)
+                  )
+                )
+              );
+              const nextX = Math.round(rect.width / 2 - (bounds.minX + bounds.width / 2) * zoom);
+              const nextY = Math.round(rect.height / 2 - (bounds.minY + bounds.height / 2) * zoom);
+              onChangeCanvas({ ...canvasState, viewport: { x: nextX, y: nextY, zoom } }, false);
+            }}
+            title={`Fit to canvas (F) · ${Math.round(viewport.zoom * 100)}%`}
+            aria-label="Fit to canvas"
+            className="w-[28px] h-[26px] rounded hover:bg-slate-100 flex items-center justify-center text-slate-600"
           >
-            {Math.round(viewport.zoom * 100)}%
+            <Maximize2 className="w-3.5 h-3.5" strokeWidth={1.75} />
           </button>
         </div>
 
@@ -1251,20 +1525,8 @@ export function SchematicCanvas({
               rx="8"
             />
           </svg>
-          <button
-            onClick={() => {
-              const el = containerRef.current;
-              if (!el) return;
-              const rect = el.getBoundingClientRect();
-              const zoom = Math.max(0.55, Math.min(1.15, Number(Math.min((rect.width - 80) / bounds.width, (rect.height - 100) / bounds.height).toFixed(2))));
-              onChangeCanvas({ ...canvasState, viewport: { x: 16, y: 12, zoom } }, false);
-            }}
-            title="Fit schematic to view"
-            className="absolute bottom-1 right-1 w-4 h-4 rounded bg-white/90 hover:bg-slate-100 flex items-center justify-center text-slate-500"
-          >
-            <Maximize2 className="w-2.5 h-2.5" />
-          </button>
         </div>
+      </div>
       </div>
     </div>
   );

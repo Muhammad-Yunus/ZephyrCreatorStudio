@@ -11,6 +11,6 @@ coverage/
 public/assets/aistudio/
 
 # Local SQLite database & generated Zephyr workspace mirror
-data/
-workspace/
+/data/
+/workspace/
 

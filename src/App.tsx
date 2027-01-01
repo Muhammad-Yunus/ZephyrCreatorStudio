@@ -46,19 +46,35 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('design');
   const [rightSidebarTab, setRightSidebarTab] = useState<RightSidebarTab>('pin-planner');
+  const [rightSidebarCollapsed, setRightSidebarCollapsed] = useState(false);
   const [bottomTab, setBottomTab] = useState<BottomTab>('terminal');
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>('pwm_1');
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [highlightedNodeId, setHighlightedNodeId] = useState<string | null>(null);
 
   const [showGrid, setShowGrid] = useState(true);
   const [snapToGrid, setSnapToGrid] = useState(true);
   const [rightPanelWidth, setRightPanelWidth] = useState<number>(332);
   const [bottomPanelHeight, setBottomPanelHeight] = useState<number>(160);
+  const [boardTarget, setBoardTarget] = useState<'nrf52840dk/nrf52840' | 'nice_nano@2.0.0/nrf52840'>(
+    'nrf52840dk/nrf52840'
+  );
+  const [isCodeStale, setIsCodeStale] = useState(false);
+  const [pendingExampleId, setPendingExampleId] = useState<string | null>(null);
 
   const prefSaveTimerRef = useRef<number | null>(null);
+  const historyPastRef = useRef<CanvasState[]>([]);
+  const historyFutureRef = useRef<CanvasState[]>([]);
+  const pendingSaveRef = useRef<{
+    projId: string;
+    payload: { canvasState?: CanvasState; pinMappings?: PinMappingRecord[] };
+  } | null>(null);
 
   const schedulePersistPrefs = useCallback(
-    (patch: { rightPanelWidth?: number; bottomPanelHeight?: number }) => {
+    (patch: {
+      rightPanelWidth?: number;
+      bottomPanelHeight?: number;
+      boardTarget?: 'nrf52840dk/nrf52840' | 'nice_nano@2.0.0/nrf52840';
+    }) => {
       if (prefSaveTimerRef.current) window.clearTimeout(prefSaveTimerRef.current);
       prefSaveTimerRef.current = window.setTimeout(() => {
         void fetch('/api/preferences', {
@@ -244,14 +260,13 @@ export default function App() {
     const detail = (await res.json()) as ProjectDetail;
     setProject(detail);
     setCanvasState(detail.schematic.canvasState);
+    historyPastRef.current = [];
+    historyFutureRef.current = [];
     setPinMappings(detail.pinMappings);
-    setSelectedNodeId(
-      detail.schematic.canvasState.nodes.find((n) => n.id === 'pwm_1')?.id ??
-        detail.schematic.canvasState.nodes[0]?.id ??
-        null
-    );
+    setSelectedNodeId(detail.schematic.canvasState.nodes[0]?.id ?? null);
     setGeneratedCode(null);
     setLastBuild(null);
+    setIsCodeStale(false);
 
     // Sync real memory estimate immediately from generator
     const genRes = await fetch(`/api/projects/${encodeURIComponent(id)}/generate`, {
@@ -291,9 +306,13 @@ export default function App() {
           const prefs = (await prefRes.json()) as {
             rightPanelWidth?: number;
             bottomPanelHeight?: number;
+            boardTarget?: 'nrf52840dk/nrf52840' | 'nice_nano@2.0.0/nrf52840';
           };
           if (prefs.rightPanelWidth) setRightPanelWidth(prefs.rightPanelWidth);
           if (prefs.bottomPanelHeight) setBottomPanelHeight(prefs.bottomPanelHeight);
+          if (prefs.boardTarget === 'nice_nano@2.0.0/nrf52840' || prefs.boardTarget === 'nrf52840dk/nrf52840') {
+            setBoardTarget(prefs.boardTarget);
+          }
         }
         if (list.length > 0) {
           const preferred = list.find((p) => p.id === 'zephyr-pro-micro-app') ?? list[0];
@@ -346,23 +365,73 @@ export default function App() {
 
   const schedulePersist = useCallback(
     (projId: string, payload: { canvasState?: CanvasState; pinMappings?: PinMappingRecord[] }) => {
+      pendingSaveRef.current = { projId, payload };
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
+        pendingSaveRef.current = null;
         void persistProject(projId, payload);
       }, 300);
     },
     [persistProject]
   );
 
+  const flushSave = useCallback(async () => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const pending = pendingSaveRef.current;
+    if (pending) {
+      pendingSaveRef.current = null;
+      await persistProject(pending.projId, pending.payload);
+    }
+  }, [persistProject]);
+
   const handleChangeCanvas = useCallback(
     (next: CanvasState, persist = false) => {
-      setCanvasState(next);
+      setCanvasState((prev) => {
+        if (persist && prev) {
+          const contentChanged =
+            prev.nodes.length !== next.nodes.length ||
+            prev.edges.length !== next.edges.length ||
+            prev.nodes !== next.nodes ||
+            prev.edges !== next.edges;
+          if (contentChanged) {
+            historyPastRef.current = [...historyPastRef.current.slice(-39), prev];
+            historyFutureRef.current = [];
+            setIsCodeStale(true);
+          }
+        }
+        return next;
+      });
       if (persist && project) {
         schedulePersist(project.id, { canvasState: next });
       }
     },
     [project, schedulePersist]
   );
+
+  const handleUndo = useCallback(() => {
+    if (!canvasState || !project) return;
+    const prev = historyPastRef.current.pop();
+    if (!prev) return;
+    historyFutureRef.current = [...historyFutureRef.current.slice(-39), canvasState];
+    setCanvasState(prev);
+    setIsCodeStale(true);
+    schedulePersist(project.id, { canvasState: prev });
+    setStatusMessage('Undo canvas edit');
+  }, [canvasState, project, schedulePersist]);
+
+  const handleRedo = useCallback(() => {
+    if (!canvasState || !project) return;
+    const next = historyFutureRef.current.pop();
+    if (!next) return;
+    historyPastRef.current = [...historyPastRef.current.slice(-39), canvasState];
+    setCanvasState(next);
+    setIsCodeStale(true);
+    schedulePersist(project.id, { canvasState: next });
+    setStatusMessage('Redo canvas edit');
+  }, [canvasState, project, schedulePersist]);
 
   // Cascade delete node + attached wires + orphaned pinMappings cleanly
   const handleDeleteNode = useCallback(
@@ -378,9 +447,12 @@ export default function App() {
       );
       const nextCanvas = { ...canvasState, nodes: nextNodes, edges: nextEdges };
 
+      historyPastRef.current = [...historyPastRef.current.slice(-39), canvasState];
+      historyFutureRef.current = [];
       setCanvasState(nextCanvas);
       setPinMappings(nextPins);
       setSelectedNodeId(null);
+      setIsCodeStale(true);
       setStatusMessage(`Removed ${target.instanceName} and linked wires`);
       schedulePersist(project.id, { canvasState: nextCanvas, pinMappings: nextPins });
     },
@@ -412,11 +484,12 @@ export default function App() {
       const nextCanvas = { ...canvasState, nodes: nextNodes };
       setCanvasState(nextCanvas);
 
+      const prevNode = canvasState.nodes.find((n) => n.id === nodeId);
       const updatedNode = nextNodes.find((n) => n.id === nodeId);
       let nextPins = pinMappings;
       if (updatedNode?.type === 'pin' && updatedNode.gpioPin) {
         nextPins = pinMappings.map((pm) =>
-          pm.alias === updatedNode.instanceName || pm.gpioPin === updatedNode.gpioPin
+          pm.peripheralNodeId === nodeId || (prevNode && pm.alias === prevNode.instanceName)
             ? { ...pm, gpioPin: updatedNode.gpioPin!, alias: updatedNode.instanceName }
             : pm
         );
@@ -468,6 +541,7 @@ export default function App() {
         if (changed) setPinMappings(nextPins);
       }
 
+      setIsCodeStale(true);
       schedulePersist(project.id, { canvasState: nextCanvas, pinMappings: nextPins });
     },
     [canvasState, project, pinMappings, schedulePersist]
@@ -476,9 +550,71 @@ export default function App() {
   const handleChangePinMappings = useCallback(
     (nextPins: PinMappingRecord[]) => {
       setPinMappings(nextPins);
-      if (project) schedulePersist(project.id, { pinMappings: nextPins });
+      setIsCodeStale(true);
+      let nextCanvas = canvasState;
+      if (canvasState) {
+        const pinByNode = new Map<string, PinMappingRecord[]>();
+        for (const pm of nextPins) {
+          const list = pinByNode.get(pm.peripheralNodeId) ?? [];
+          list.push(pm);
+          pinByNode.set(pm.peripheralNodeId, list);
+        }
+        const nextNodes = canvasState.nodes.map((n) => {
+          const mapped = pinByNode.get(n.id);
+          if (!mapped || mapped.length === 0) return n;
+          if (n.type === 'pin') {
+            const m = mapped[0];
+            return {
+              ...n,
+              gpioPin: m.gpioPin,
+              subtitle: `${m.gpioPin} / ${m.boardLabel ?? m.gpioPin}`,
+              properties: { ...n.properties, gpioPin: m.gpioPin },
+            };
+          }
+          const nextProps = { ...n.properties };
+          const propRules: Array<{ prop: string; pattern: RegExp }> = [
+            { prop: 'txPin', pattern: /tx/i },
+            { prop: 'rxPin', pattern: /rx/i },
+            { prop: 'sdaPin', pattern: /sda/i },
+            { prop: 'sclPin', pattern: /scl/i },
+            { prop: 'sckPin', pattern: /sck/i },
+            { prop: 'mosiPin', pattern: /mosi/i },
+            { prop: 'misoPin', pattern: /miso/i },
+            { prop: 'csPin', pattern: /cs/i },
+            { prop: 'pinA', pattern: /pin_?a|phase_?a/i },
+            { prop: 'pinB', pattern: /pin_?b|phase_?b/i },
+            { prop: 'clkPin', pattern: /clk/i },
+            { prop: 'dinPin', pattern: /din/i },
+            { prop: 'lrckPin', pattern: /lrck/i },
+            { prop: 'sdoutPin', pattern: /sdout/i },
+          ];
+          let updated = false;
+          for (const rule of propRules) {
+            if (rule.prop in nextProps) {
+              const hit = mapped.find((m) => rule.pattern.test(m.alias));
+              if (hit && nextProps[rule.prop] !== hit.gpioPin) {
+                nextProps[rule.prop] = hit.gpioPin;
+                updated = true;
+              }
+            }
+          }
+          if (!updated && 'gpioPin' in nextProps && mapped[0].gpioPin !== nextProps.gpioPin) {
+            nextProps.gpioPin = mapped[0].gpioPin;
+            updated = true;
+          }
+          return updated ? { ...n, properties: nextProps } : n;
+        });
+        nextCanvas = { ...canvasState, nodes: nextNodes };
+        setCanvasState(nextCanvas);
+      }
+      if (project) {
+        schedulePersist(project.id, {
+          ...(nextCanvas ? { canvasState: nextCanvas } : {}),
+          pinMappings: nextPins,
+        });
+      }
     },
-    [project, schedulePersist]
+    [canvasState, project, schedulePersist]
   );
 
   const handleGenerateCode = useCallback(
@@ -495,6 +631,7 @@ export default function App() {
         if (!res.ok) throw new Error('Code generation failed');
         const data = (await res.json()) as GenerateCodeResponse;
         setGeneratedCode(data);
+        setIsCodeStale(false);
         setFlashBytes(data.summary.flashEstimateBytes);
         setFlashPercent(data.summary.flashPercent);
         setSramBytes(data.summary.sramEstimateBytes);
@@ -515,21 +652,41 @@ export default function App() {
     [project, canvasState, pinMappings]
   );
 
+  const buildAbortRef = useRef<AbortController | null>(null);
+
+  const handleCancelBuild = useCallback(async () => {
+    buildAbortRef.current?.abort();
+    buildAbortRef.current = null;
+    if (!project) return;
+    try {
+      const res = await fetch(`/api/projects/${encodeURIComponent(project.id)}/build/cancel`, {
+        method: 'POST',
+      });
+      const data = (await res.json().catch(() => ({}))) as { cancelled?: boolean; message?: string };
+      setTerminalLogs((prev) => [
+        ...prev,
+        `[miss] ${data.message || (data.cancelled ? 'Build cancelled by user.' : 'No active build to cancel.')}`,
+      ]);
+      setStatusMessage(data.cancelled ? 'Build cancelled' : 'No active build running');
+    } catch {
+      setStatusMessage('Failed to send build cancel request');
+    } finally {
+      setIsBuilding(false);
+    }
+  }, [project]);
+
   const handleBuild = useCallback(
     async (alsoGenerate = false, clean = false) => {
       if (!project || !canvasState) return;
+      buildAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      buildAbortRef.current = ctrl;
       setIsBuilding(true);
       setBottomTab('terminal');
       setStatusMessage(clean ? 'Running pristine west build…' : 'Running preflight & west build…');
-      try {
-        if (alsoGenerate) await handleGenerateCode(false);
-        const res = await fetch(`/api/projects/${encodeURIComponent(project.id)}/build`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ canvasState, pinMappings, clean }),
-        });
-        if (!res.ok) throw new Error('Build request failed');
-        const data = (await res.json()) as BuildResponse;
+      setTerminalLogs([clean ? '[info] Starting pristine west build stream…' : '[info] Starting west build stream…']);
+
+      const applyBuildData = (data: BuildResponse) => {
         setLastBuild(data);
         setTerminalLogs(data.logs);
         setFlashBytes(data.flashBytes);
@@ -544,13 +701,92 @@ export default function App() {
         } else {
           setStatusMessage('west build failed — inspect Terminal logs');
         }
+      };
+
+      try {
+        if (alsoGenerate && (isCodeStale || !generatedCode)) {
+          await handleGenerateCode(false);
+        }
+
+        const streamRes = await fetch(`/api/projects/${encodeURIComponent(project.id)}/build/stream`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ canvasState, pinMappings, clean, boardTarget }),
+          signal: ctrl.signal,
+        });
+
+        const contentType = streamRes.headers.get('content-type') ?? '';
+        if (streamRes.ok && streamRes.body && contentType.includes('text/event-stream')) {
+          const reader = streamRes.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let receivedDone = false;
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const blocks = buffer.split('\n\n');
+            buffer = blocks.pop() ?? '';
+
+            for (const block of blocks) {
+              const lines = block.split('\n');
+              let eventName = 'message';
+              let dataStr = '';
+              for (const line of lines) {
+                if (line.startsWith('event:')) eventName = line.slice(6).trim();
+                else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+              }
+              if (!dataStr) continue;
+              let payload: unknown;
+              try {
+                payload = JSON.parse(dataStr);
+              } catch {
+                continue;
+              }
+              if (eventName === 'log') {
+                const line = (payload as { line?: string }).line;
+                if (typeof line === 'string') {
+                  setTerminalLogs((prev) => [...prev.slice(-999), line]);
+                }
+              } else if (eventName === 'done') {
+                receivedDone = true;
+                applyBuildData(payload as BuildResponse);
+              } else if (eventName === 'error') {
+                const msg = (payload as { error?: string; message?: string }).error || (payload as { message?: string }).message || 'Build stream error';
+                setTerminalLogs((prev) => [...prev, `[error] ${msg}`]);
+                setStatusMessage(msg);
+              }
+            }
+          }
+
+          if (!receivedDone && !ctrl.signal.aborted) {
+            setStatusMessage('Build stream ended unexpectedly — inspect Terminal logs');
+          }
+          return;
+        }
+
+        // Clean fallback to non-streaming endpoint if proxy/host disables SSE
+        const res = await fetch(`/api/projects/${encodeURIComponent(project.id)}/build`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ canvasState, pinMappings, clean, boardTarget }),
+          signal: ctrl.signal,
+        });
+        if (!res.ok) throw new Error('Build request failed');
+        const data = (await res.json()) as BuildResponse;
+        applyBuildData(data);
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
         setStatusMessage(err instanceof Error ? err.message : 'Build error');
       } finally {
+        if (buildAbortRef.current === ctrl) buildAbortRef.current = null;
         setIsBuilding(false);
       }
     },
-    [project, canvasState, pinMappings, handleGenerateCode]
+    [project, canvasState, pinMappings, isCodeStale, generatedCode, boardTarget, handleGenerateCode]
   );
 
   const handleCreateProject = useCallback(
@@ -595,10 +831,13 @@ export default function App() {
         const detail = data.project;
         setProject(detail);
         setCanvasState(detail.schematic.canvasState);
+        historyPastRef.current = [];
+        historyFutureRef.current = [];
         setPinMappings(detail.pinMappings);
         setSelectedNodeId(detail.schematic.canvasState.nodes[0]?.id ?? null);
         setActiveTab('design');
         setLastBuild(null);
+        setIsCodeStale(false);
 
         // Sync 1:1 generated Zephyr C++17, DeviceTree, and Kconfig immediately
         const genRes = await fetch(`/api/projects/${encodeURIComponent(detail.id)}/generate`, {
@@ -659,7 +898,6 @@ export default function App() {
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-white">
       <TopBar
         projectName={project.name}
-        filename={project.schematic.filename}
         activeTab={activeTab}
         isBuilding={isBuilding}
         isSaving={isSaving}
@@ -671,7 +909,6 @@ export default function App() {
             void handleGenerateCode(false);
           }
         }}
-        onGenerateCode={() => void handleGenerateCode(true)}
         onBuild={() => void handleBuild(false, false)}
         onBuildAndGenerate={() => void handleBuild(true, false)}
         onCleanBuild={() => void handleBuild(true, true)}
@@ -679,7 +916,13 @@ export default function App() {
         onOpenExport={() => setExportModalOpen(true)}
         onOpenProjects={() => setProjectsModalOpen(true)}
         onOpenSettings={() => setSettingsModalOpen(true)}
-        onLoadExample={(exId) => void handleLoadExample(exId)}
+        onLoadExample={(exId) => {
+          if (canvasState && canvasState.nodes.length > 0) {
+            setPendingExampleId(exId);
+          } else {
+            void handleLoadExample(exId);
+          }
+        }}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -695,17 +938,22 @@ export default function App() {
               onDoubleClickNode={(nodeId) => {
                 setSelectedNodeId(nodeId);
                 setRightSidebarTab('properties');
+                setRightSidebarCollapsed(false);
               }}
               onDeleteNode={handleDeleteNode}
               onChangeCanvas={handleChangeCanvas}
-              onToggleGrid={() => setShowGrid((v) => !v)}
-              onToggleSnap={() => setSnapToGrid((v) => !v)}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
             />
             <PinPlannerSidebar
               activeTab={rightSidebarTab}
               onChangeTab={setRightSidebarTab}
               width={rightPanelWidth}
               onChangeWidth={handleChangeRightWidth}
+              collapsed={rightSidebarCollapsed}
+              onToggleCollapsed={(next) =>
+                setRightSidebarCollapsed((prev) => (typeof next === 'boolean' ? next : !prev))
+              }
               pinMappings={pinMappings}
               nodes={canvasState.nodes}
               edges={canvasState.edges}
@@ -730,6 +978,16 @@ export default function App() {
           <CodeView
             generated={generatedCode}
             isGenerating={isGenerating}
+            isStale={isCodeStale}
+            nodes={canvasState.nodes}
+            onJumpToNode={(nodeId) => {
+              setActiveTab('design');
+              setSelectedNodeId(nodeId);
+              setHighlightedNodeId(nodeId);
+              window.setTimeout(() => {
+                setHighlightedNodeId((curr) => (curr === nodeId ? null : curr));
+              }, 1600);
+            }}
             onRegenerate={() => void handleGenerateCode(false)}
           />
         )}
@@ -748,6 +1006,8 @@ export default function App() {
         sramPercent={sramPercent}
         statusMessage={statusMessage}
         toolchainReady={Boolean(toolchain?.ready)}
+        isBuilding={isBuilding}
+        onCancelBuild={() => void handleCancelBuild()}
         onChangeTab={setBottomTab}
         onSelectProblemNode={(nodeId) => {
           if (nodeId) {
@@ -775,6 +1035,7 @@ export default function App() {
         onClose={() => setFlashModalOpen(false)}
         onOpenExport={() => setExportModalOpen(true)}
         onOpenSettings={() => setSettingsModalOpen(true)}
+        onRebuild={() => void handleBuild(true, false)}
         onFlashComplete={handleFlashComplete}
       />
 
@@ -784,6 +1045,7 @@ export default function App() {
         projectName={project.name}
         generated={generatedCode}
         onClose={() => setExportModalOpen(false)}
+        onBeforeExport={flushSave}
         onGenerate={() => {
           setExportModalOpen(false);
           void handleGenerateCode(true);
@@ -794,6 +1056,11 @@ export default function App() {
         open={settingsModalOpen}
         showGrid={showGrid}
         snapToGrid={snapToGrid}
+        boardTarget={boardTarget}
+        onChangeBoardTarget={(next) => {
+          setBoardTarget(next);
+          schedulePersistPrefs({ boardTarget: next });
+        }}
         toolchain={toolchain}
         jlinkStatus={jlinkStatus}
         workspaceStatus={workspaceStatus}
@@ -807,6 +1074,37 @@ export default function App() {
         onToggleSnap={() => setSnapToGrid((v) => !v)}
         onClose={() => setSettingsModalOpen(false)}
       />
+
+      {pendingExampleId && (
+        <div className="fixed inset-0 bg-slate-900/35 backdrop-blur-[1px] z-50 flex items-center justify-center p-4">
+          <div className="w-full max-w-[400px] bg-white border border-[#E2E8F0] rounded-xl shadow-xl p-4 space-y-3">
+            <h3 className="text-[13.5px] font-semibold text-[#0F172A]">Replace Current Schematic?</h3>
+            <p className="text-[12px] text-slate-600 leading-relaxed">
+              Loading preset <span className="font-mono font-medium text-[#0F172A]">{pendingExampleId}</span> will replace the blocks and pin mappings currently in <span className="font-mono">{project.name}</span>.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingExampleId(null)}
+                className="h-[30px] px-3 rounded-md border border-[#E2E8F0] bg-white hover:bg-slate-50 text-[12px] text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const exId = pendingExampleId;
+                  setPendingExampleId(null);
+                  void handleLoadExample(exId);
+                }}
+                className="h-[30px] px-3 rounded-md bg-[#0070C5] hover:bg-[#005EA6] text-white text-[12px] font-medium"
+              >
+                Load Example
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

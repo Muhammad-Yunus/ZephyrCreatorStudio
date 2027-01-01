@@ -437,7 +437,18 @@ export function routeAllEdges(edges: SchematicEdge[], nodes: SchematicNode[]): M
     recordOccupied(occupied, pts, `${edge.source}:${edge.sourcePort}`);
   }
 
-  const obstacleNodes = nodes.filter((n) => n.category !== 'frame');
+  const obstacleNodes: SchematicNode[] = nodes.filter((n) => n.category !== 'frame');
+  // Add compact header-tab obstacles for WHILE/frame nodes so wires never cross loop tab labels
+  for (const frame of nodes) {
+    if (frame.category !== 'frame') continue;
+    obstacleNodes.push({
+      ...frame,
+      id: `${frame.id}__tab`,
+      width: Math.min(frame.width, 224),
+      height: 28,
+      ports: [],
+    });
+  }
 
   // Second pass: obstacle-avoiding A* routing for auto-routed edges
   for (const edge of sorted) {

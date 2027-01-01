@@ -4,8 +4,23 @@ import fs from 'node:fs';
 import { seedDatabase } from './server/seed';
 import { apiRouter } from './server/routes';
 
+import { log } from './server/logger';
+
 const PORT = Number(process.env.PORT ?? 3000);
 const isProduction = process.env.NODE_ENV === 'production';
+
+process.on('unhandledRejection', (reason) => {
+  log('ERROR', 'process', 'Unhandled promise rejection', {
+    error: reason instanceof Error ? reason.message : String(reason),
+  });
+});
+
+process.on('uncaughtException', (err) => {
+  log('ERROR', 'process', 'Uncaught exception', {
+    error: err.message,
+    stack: err.stack,
+  });
+});
 
 async function startServer() {
   // Ensure SQLite database is seeded with the reference zephyr_pro_micro_app project
@@ -39,12 +54,40 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Zephyr Creator Studio listening on http://localhost:${PORT}`);
+  // Final Express error guard so API failures always return clean JSON
+  app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    log('ERROR', 'express', 'Unhandled Express middleware error', {
+      method: req.method,
+      path: req.originalUrl,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    res.status(500).json({ error: 'Internal server error' });
   });
+
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    log('INFO', 'server', `Zephyr Creator Studio listening on http://localhost:${PORT}`, {
+      env: isProduction ? 'production' : 'development',
+      port: PORT,
+    });
+  });
+
+  const shutdown = (signal: string) => {
+    log('INFO', 'server', `Received ${signal}, shutting down gracefully`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(1), 5000).unref();
+  };
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start server:', err);
+  log('ERROR', 'server', 'Failed to start server', {
+    error: err instanceof Error ? err.message : String(err),
+    stack: err instanceof Error ? err.stack : undefined,
+  });
   process.exit(1);
 });

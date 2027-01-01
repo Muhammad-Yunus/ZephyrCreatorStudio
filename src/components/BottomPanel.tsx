@@ -11,6 +11,7 @@ import {
   Play,
   Plug,
   Send,
+  Square,
   Terminal,
   Trash2,
   Unplug,
@@ -31,6 +32,8 @@ interface BottomPanelProps {
   sramPercent: number;
   statusMessage: string;
   toolchainReady: boolean;
+  isBuilding?: boolean;
+  onCancelBuild?: () => void;
   onChangeTab: (tab: BottomTab) => void;
   onSelectProblemNode: (nodeId?: string) => void;
 }
@@ -89,6 +92,8 @@ export function BottomPanel({
   sramPercent,
   statusMessage,
   toolchainReady,
+  isBuilding = false,
+  onCancelBuild,
   onChangeTab,
   onSelectProblemNode,
 }: BottomPanelProps) {
@@ -129,10 +134,16 @@ export function BottomPanel({
     setSerialEntries((prev) => [...prev.slice(-499), entry]);
 
     if (dir === 'rx') {
-      // Parse real key=value or key:value numeric pairs for the Live Telemetry view
+      // Parse real key=value or key:value numeric pairs, ignoring common log/error/config tokens
+      const ignoredKeys = new Set([
+        'rc', 'err', 'ret', 'errno', 'code', 'pin', 'line', 'addr', 'reg', 'idx', 'port', 'id',
+        'len', 'size', 'status', 'ch', 'irq', 'bus', 'bit', 'bps', 'hz', 'khz', 'mhz', 'ms',
+        'us', 'ns', 'kb', 'mb', 'baud', 'ver', 'crc',
+      ]);
       const matches = text.matchAll(/\b([a-zA-Z_][a-zA-Z0-9_]{0,18})\s*[:=]\s*(-?\d+(?:\.\d+)?)/g);
       const updates: TelemetrySample[] = [];
       for (const m of matches) {
+        if (ignoredKeys.has(m[1].toLowerCase())) continue;
         const val = Number(m[2]);
         if (Number.isFinite(val)) {
           updates.push({ key: m[1], value: val, ts: entry.ts });
@@ -212,6 +223,30 @@ export function BottomPanel({
     appendEntry('sys', 'Disconnected.');
   }, [appendEntry]);
 
+  // Reset UI cleanly if USB serial cable is physically unplugged
+  useEffect(() => {
+    if (!hasWebSerial) return;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const serial = (navigator as any).serial;
+    if (!serial?.addEventListener) return;
+    const onDisconnect = (ev: Event) => {
+      const targetPort = (ev as unknown as { target?: unknown }).target;
+      if (portRef.current && targetPort === (portRef.current as unknown)) {
+        keepReadingRef.current = false;
+        portRef.current = null;
+        readerRef.current = null;
+        rxLineBufferRef.current = '';
+        setSerialConnected(false);
+        setPortLabel('');
+        appendEntry('err', 'USB Serial device disconnected.');
+      }
+    };
+    serial.addEventListener('disconnect', onDisconnect);
+    return () => {
+      serial.removeEventListener?.('disconnect', onDisconnect);
+    };
+  }, [hasWebSerial, appendEntry]);
+
   // Clean up USB serial port cleanly on unmount
   useEffect(() => {
     return () => {
@@ -264,7 +299,10 @@ export function BottomPanel({
         try {
           while (keepReadingRef.current) {
             const { value, done } = await reader.read();
-            if (done) break;
+            if (done) {
+              keepReadingRef.current = false;
+              break;
+            }
             if (value) {
               rxLineBufferRef.current += decoder.decode(value, { stream: true });
               const lines = rxLineBufferRef.current.split(/\r\n|\n|\r/);
@@ -458,25 +496,42 @@ export function BottomPanel({
           className="bg-white overflow-hidden flex flex-col"
         >
           {activeTab === 'terminal' && (
-            <div className="flex-1 overflow-y-auto px-4 py-2.5 font-mono text-[11.5px] leading-[1.58] text-slate-700 space-y-0">
-              {terminalLogs.map((line, i) => (
-                <div
-                  key={i}
-                  className={
-                    line.startsWith('[ok]')
-                      ? 'text-emerald-700'
-                      : line.startsWith('[miss]')
-                      ? 'text-amber-700'
-                      : line.startsWith('[error]')
-                      ? 'text-rose-700 font-medium'
-                      : line.startsWith('$ ')
-                      ? 'text-sky-700 font-medium'
-                      : 'text-slate-700'
-                  }
-                >
-                  {line || '\u00A0'}
+            <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+              {isBuilding && onCancelBuild && (
+                <div className="px-3.5 py-1.5 border-b border-[#E2E8F0] bg-sky-50/70 flex items-center justify-between gap-2 shrink-0">
+                  <span className="text-[11px] font-mono text-sky-800">
+                    west build running — streaming live logs…
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onCancelBuild}
+                    className="h-[22px] px-2 rounded border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-[10.5px] font-medium flex items-center gap-1"
+                  >
+                    <Square className="w-2.5 h-2.5 fill-current" />
+                    <span>Cancel Build</span>
+                  </button>
                 </div>
-              ))}
+              )}
+              <div className="flex-1 overflow-y-auto px-4 py-2.5 font-mono text-[11.5px] leading-[1.58] text-slate-700 space-y-0">
+                {terminalLogs.map((line, i) => (
+                  <div
+                    key={i}
+                    className={
+                      line.startsWith('[ok]')
+                        ? 'text-emerald-700'
+                        : line.startsWith('[miss]') || line.startsWith('[warn]')
+                        ? 'text-amber-700'
+                        : line.startsWith('[error]')
+                        ? 'text-rose-700 font-medium'
+                        : line.startsWith('$ ')
+                        ? 'text-sky-700 font-medium'
+                        : 'text-slate-700'
+                    }
+                  >
+                    {line || '\u00A0'}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

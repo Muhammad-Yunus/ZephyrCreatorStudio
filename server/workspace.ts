@@ -182,6 +182,20 @@ export function resolveProjectDir(projectId: string): string {
   return projDir;
 }
 
+export function deleteProjectDirFromWorkspace(projectId: string): { deleted: boolean; path: string | null } {
+  const projDir = resolveProjectDir(projectId);
+  const root = getWorkspaceRoot();
+  const appRoot = getAppRoot();
+  if (!projDir.startsWith(root + path.sep) || isPathInsideDir(projDir, appRoot)) {
+    throw new Error('Refusing to delete path outside external workspace.');
+  }
+  if (!fs.existsSync(projDir)) {
+    return { deleted: false, path: null };
+  }
+  fs.rmSync(projDir, { recursive: true, force: true });
+  return { deleted: true, path: projDir };
+}
+
 export function writeProjectBundleToWorkspace(
   detail: ProjectDetail,
   generatedFiles: { path: string; content: string }[]
@@ -265,11 +279,13 @@ export function getWorkspaceStatus(): WorkspaceStatusResponse {
         const projPath = path.join(root, entry.name);
         const hexPath = path.join(projPath, 'build', 'zephyr', 'zephyr.hex');
         const elfPath = path.join(projPath, 'build', 'zephyr', 'zephyr.elf');
+        const uf2PathCandidate = path.join(projPath, 'build', 'zephyr', 'zephyr.uf2');
         const firmwarePath = fs.existsSync(hexPath)
           ? hexPath
           : fs.existsSync(elfPath)
           ? elfPath
           : null;
+        const uf2Path = fs.existsSync(uf2PathCandidate) ? uf2PathCandidate : null;
 
         projects.push({
           id: entry.name,
@@ -279,6 +295,8 @@ export function getWorkspaceStatus(): WorkspaceStatusResponse {
           hasBuildDir: fs.existsSync(path.join(projPath, 'build')),
           hasFirmwareArtifact: firmwarePath !== null,
           firmwarePath,
+          uf2Available: uf2Path !== null,
+          uf2Path,
         });
       }
       projects.sort((a, b) => a.id.localeCompare(b.id));

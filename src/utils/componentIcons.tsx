@@ -146,6 +146,7 @@ const ICON_BY_TYPE: Record<string, ComponentType<LucideProps>> = {
   dff: Box,
   schmitt: Activity,
   // Code & Control
+  text_const: FileText,
   while_loop: Repeat,
   while_cond: Workflow,
   // Misc safety

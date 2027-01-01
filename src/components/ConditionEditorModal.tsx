@@ -213,9 +213,22 @@ export function ConditionEditorModal({
     [draft, currentWord]
   );
 
+  const isDirty = draft.trim() !== initialCondition.trim();
+
+  const handleRequestClose = useCallback(() => {
+    if (isDirty) {
+      const ok = window.confirm('Discard unsaved condition changes?');
+      if (!ok) return;
+    }
+    onClose();
+  }, [isDirty, onClose]);
+
   const handleApply = useCallback(() => {
     if (!lint.ok) return;
-    const normalized = draft.trim().replace(/\s*\n\s*/g, ' ');
+    const withoutComments = draft
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '');
+    const normalized = withoutComments.trim().replace(/\s*\n\s*/g, ' ').replace(/\s{2,}/g, ' ');
     onApply(normalized || 'g_loop_active');
     onClose();
   }, [draft, lint.ok, onApply, onClose]);
@@ -224,12 +237,12 @@ export function ConditionEditorModal({
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !showSuggest) {
-        onClose();
+        handleRequestClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, showSuggest, onClose]);
+  }, [open, showSuggest, handleRequestClose]);
 
   if (!open) return null;
 
@@ -291,7 +304,7 @@ export function ConditionEditorModal({
     <div
       className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[1px] flex items-center justify-center p-4"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) handleRequestClose();
       }}
     >
       <div

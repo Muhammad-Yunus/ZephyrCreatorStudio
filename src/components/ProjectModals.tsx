@@ -2,9 +2,11 @@ import { useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  Cpu,
   Download,
   FolderOpen,
   FolderPlus,
+  Play,
   RefreshCw,
   Settings,
   Trash2,
@@ -48,6 +50,7 @@ export function ProjectsModal({
   const [name, setName] = useState('');
   const [desc, setDesc] = useState('');
   const [template, setTemplate] = useState<'reference' | 'blank'>('reference');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   if (!open) return null;
 
@@ -63,7 +66,7 @@ export function ProjectsModal({
     <div className="fixed inset-0 bg-slate-900/30 backdrop-blur-[1px] z-50 flex items-center justify-center p-4">
       <div className="w-full max-w-[600px] bg-white border border-[#E2E8F0] rounded-xl shadow-xl overflow-hidden">
         <div className="px-4 py-3 border-b border-[#E2E8F0] flex items-center justify-between bg-[#F8FAFC]">
-          <h3 className="text-[13.5px] font-semibold text-[#0F172A]">Projects (SQLite Workspace)</h3>
+          <h3 className="text-[13.5px] font-semibold text-[#0F172A]">Projects (SQLite + External Workspace)</h3>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-700">
             <X className="w-4 h-4" />
           </button>
@@ -73,42 +76,69 @@ export function ProjectsModal({
           <div className="space-y-2">
             {projects.map((p) => {
               const isCurrent = p.id === activeProjectId;
+              const isConfirming = confirmDeleteId === p.id;
               return (
                 <div
                   key={p.id}
-                  className={`p-3 rounded-lg border flex items-center justify-between gap-3 ${
+                  className={`p-3 rounded-lg border flex flex-col gap-2 ${
                     isCurrent ? 'border-sky-300 bg-sky-50/40' : 'border-[#E2E8F0] bg-white hover:bg-slate-50'
                   }`}
                 >
-                  <button
-                    onClick={() => {
-                      onSelectProject(p.id);
-                      onClose();
-                    }}
-                    className="text-left min-w-0 flex-1"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-[12.5px] font-semibold text-[#0F172A] truncate">
-                        {p.name}
-                      </span>
-                      {isCurrent && (
-                        <span className="text-[10px] font-medium text-sky-700 flex items-center gap-0.5">
-                          <Check className="w-3 h-3" /> Active
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5 truncate">
-                      {p.description || p.filename} · {p.activePinsCount} active pins · nRF52840 ProMicro
-                    </div>
-                  </button>
-                  {projects.length > 1 && !isCurrent && (
+                  <div className="flex items-center justify-between gap-3">
                     <button
-                      onClick={() => onDeleteProject(p.id)}
-                      className="p-1.5 rounded hover:bg-rose-50 text-slate-400 hover:text-rose-600"
-                      title="Delete project"
+                      onClick={() => {
+                        onSelectProject(p.id);
+                        onClose();
+                      }}
+                      className="text-left min-w-0 flex-1"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-[12.5px] font-semibold text-[#0F172A] truncate">
+                          {p.name}
+                        </span>
+                        {isCurrent && (
+                          <span className="text-[10px] font-medium text-sky-700 flex items-center gap-0.5">
+                            <Check className="w-3 h-3" /> Active
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                        {p.description || p.filename} · {p.activePinsCount} active pins · nRF52840 ProMicro
+                      </div>
                     </button>
+                    {projects.length > 1 && !isCurrent && !isConfirming && (
+                      <button
+                        onClick={() => setConfirmDeleteId(p.id)}
+                        className="p-1.5 rounded hover:bg-rose-50 text-slate-400 hover:text-rose-600"
+                        title="Delete project"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  {isConfirming && (
+                    <div className="pt-2 border-t border-rose-200 flex items-center justify-between gap-2 text-[11px] text-rose-800">
+                      <span>Delete project from SQLite &amp; external workspace folder?</span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="h-[24px] px-2 rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteProject(p.id);
+                            setConfirmDeleteId(null);
+                          }}
+                          className="h-[24px] px-2.5 rounded bg-rose-600 hover:bg-rose-700 text-white font-medium"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
               );
@@ -166,6 +196,7 @@ interface FlashModalProps {
   onClose: () => void;
   onOpenExport: () => void;
   onOpenSettings: () => void;
+  onRebuild?: () => void;
   onFlashComplete: (res: JlinkFlashResponse) => void;
 }
 
@@ -177,6 +208,7 @@ export function FlashModal({
   onClose,
   onOpenExport,
   onOpenSettings,
+  onRebuild,
   onFlashComplete,
 }: FlashModalProps) {
   const [isFlashing, setIsFlashing] = useState(false);
@@ -186,14 +218,14 @@ export function FlashModal({
 
   const settings = jlinkStatus?.settings;
 
-  const handleFlash = async () => {
+  const handleFlash = async (force = false) => {
     setIsFlashing(true);
     setResult(null);
     try {
       const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/flash-jlink`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(settings ?? {}),
+        body: JSON.stringify({ ...(settings ?? {}), force }),
       });
       const data = (await res.json()) as JlinkFlashResponse;
       setResult(data);
@@ -226,7 +258,7 @@ export function FlashModal({
         <div className="h-[2.5px] bg-gradient-to-r from-[#0070C5] via-[#338DD1] to-[#9454DB]" />
         <div className="px-4 py-3 border-b border-[#E2E8F0] flex items-center justify-between bg-[#F8FAFC]">
           <h3 className="text-[13.5px] font-semibold text-[#0F172A] flex items-center gap-1.5">
-            <Zap className="w-4 h-4 text-[#9454DB]" />
+            <Play className="w-3.5 h-3.5 fill-[#9454DB] text-[#9454DB]" />
             <span>Flash via J-Link SWD — nRF52840 ProMicro</span>
           </h3>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-700">
@@ -266,20 +298,35 @@ export function FlashModal({
             </button>
           </div>
 
+          {!jlinkStatus?.available && (
+            <div className="p-2.5 rounded-lg bg-sky-50 border border-sky-200 text-sky-900 text-[11px] leading-relaxed">
+              <strong>Cloud / Remote Host Mode:</strong> J-Link CLI (<span className="font-mono">JLinkExe</span> / <span className="font-mono">nrfjprog</span>) is not installed on this server. To flash physical hardware, run Zephyr Creator Studio locally or export the ZIP project and run <span className="font-mono">west flash --runner jlink</span>.
+            </div>
+          )}
+
           {lastBuild?.compiled && lastBuild.artifactPath ? (
-            <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 font-mono text-[11px] text-emerald-800 space-y-1">
+            <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 font-mono text-[11px] text-emerald-800 space-y-1.5">
               <div className="font-semibold">Compiled binary ready</div>
               <div className="truncate">{lastBuild.artifactPath}</div>
               <div>
                 Flash: {lastBuild.flashBytes.toLocaleString()} B ({lastBuild.flashPercent}%) · SRAM:{' '}
                 {lastBuild.sramBytes.toLocaleString()} B ({lastBuild.sramPercent}%)
               </div>
+              {lastBuild.uf2Available && (
+                <a
+                  href={`/api/projects/${encodeURIComponent(projectId)}/firmware/uf2`}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-emerald-300 bg-white hover:bg-emerald-100 text-emerald-800 font-sans font-medium text-[11px]"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>Download UF2 (Drag &amp; Drop Bootloader)</span>
+                </a>
+              )}
             </div>
           ) : (
             <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <div className="leading-relaxed">
-                No compiled <span className="font-mono">zephyr.hex</span> / <span className="font-mono">zephyr.elf</span> binary exists on this host yet. You can still trigger J-Link SWD flash to inspect host readiness, or export the ZIP project and run <span className="font-mono">west build &amp;&amp; west flash --runner jlink</span> locally.
+                No compiled <span className="font-mono">zephyr.hex</span> / <span className="font-mono">zephyr.elf</span> binary exists on this host yet. Export the ZIP project and run <span className="font-mono">west build &amp;&amp; west flash --runner jlink</span> locally.
               </div>
             </div>
           )}
@@ -289,17 +336,45 @@ export function FlashModal({
               className={`rounded-lg border p-2.5 space-y-1.5 ${
                 result.flashed
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : result.staleArtifact
+                  ? 'border-amber-200 bg-amber-50 text-amber-900'
                   : 'border-rose-200 bg-rose-50/70 text-rose-900'
               }`}
             >
               <div className="flex items-center gap-1.5 font-semibold text-[11.5px]">
                 {result.flashed ? (
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                ) : result.staleArtifact ? (
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                 ) : (
                   <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
                 )}
                 <span>{result.message}</span>
               </div>
+              {result.staleArtifact && (
+                <div className="flex items-center gap-2 pt-1">
+                  {onRebuild && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onRebuild();
+                      }}
+                      className="h-[26px] px-2.5 rounded bg-[#0070C5] hover:bg-[#005EA6] text-white text-[11px] font-medium"
+                    >
+                      Rebuild Firmware
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isFlashing || !jlinkStatus?.available}
+                    onClick={() => void handleFlash(true)}
+                    className="h-[26px] px-2.5 rounded border border-amber-400 bg-white hover:bg-amber-100 text-amber-900 text-[11px] font-medium"
+                  >
+                    Force Flash Anyway
+                  </button>
+                </div>
+              )}
               {result.logs.length > 0 && (
                 <pre className="p-2 rounded bg-[#0F172A] text-slate-200 font-mono text-[10px] overflow-x-auto max-h-[140px] whitespace-pre-wrap">
                   {result.logs.join('\n')}
@@ -324,14 +399,15 @@ export function FlashModal({
               Export Project ZIP
             </button>
             <button
-              onClick={() => void handleFlash()}
-              disabled={isFlashing}
-              className="h-[32px] px-3.5 rounded-md bg-[#9454DB] hover:bg-[#7929D2] disabled:opacity-70 text-white font-medium flex items-center gap-1.5 shadow-[0_1px_2px_rgba(121,41,210,0.25)]"
+              onClick={() => void handleFlash(false)}
+              disabled={isFlashing || !jlinkStatus?.available}
+              title={!jlinkStatus?.available ? 'Install SEGGER J-Link or nrfjprog on local host to enable SWD flashing' : undefined}
+              className="h-[32px] px-3.5 rounded-md bg-[#9454DB] hover:bg-[#7929D2] disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium flex items-center gap-1.5 shadow-[0_1px_2px_rgba(121,41,210,0.25)]"
             >
               {isFlashing ? (
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
               ) : (
-                <Zap className="w-3.5 h-3.5 text-[#7DD2F7]" />
+                <Play className="w-3 h-3 fill-[#7DD2F7] text-[#7DD2F7]" />
               )}
               <span>{isFlashing ? 'Flashing via SWD…' : 'Flash Firmware (J-Link SWD)'}</span>
             </button>
@@ -349,10 +425,34 @@ interface ExportModalProps {
   generated: GenerateCodeResponse | null;
   onClose: () => void;
   onGenerate: () => void;
+  onBeforeExport?: () => Promise<void>;
 }
 
-export function ExportModal({ open, projectId, projectName, generated, onClose, onGenerate }: ExportModalProps) {
+export function ExportModal({
+  open,
+  projectId,
+  projectName,
+  generated,
+  onClose,
+  onGenerate,
+  onBeforeExport,
+}: ExportModalProps) {
+  const [isExporting, setIsExporting] = useState(false);
+
   if (!open) return null;
+
+  const handleDownloadZip = async () => {
+    setIsExporting(true);
+    try {
+      if (onBeforeExport) await onBeforeExport();
+      const a = document.createElement('a');
+      a.href = `/api/projects/${encodeURIComponent(projectId)}/export`;
+      a.download = `${projectName}.zip`;
+      a.click();
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   const downloadText = (filename: string, content: string) => {
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
@@ -379,13 +479,15 @@ export function ExportModal({ open, projectId, projectName, generated, onClose, 
         </div>
 
         <div className="p-4 space-y-2.5 max-h-[75vh] overflow-y-auto">
-          <a
-            href={`/api/projects/${encodeURIComponent(projectId)}/export`}
-            className="w-full h-[38px] rounded-md bg-[#0070C5] hover:bg-[#005EA6] text-white text-[12px] font-medium flex items-center justify-center gap-2 transition-colors"
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={() => void handleDownloadZip()}
+            className="w-full h-[38px] rounded-md bg-[#0070C5] hover:bg-[#005EA6] disabled:opacity-60 text-white text-[12px] font-medium flex items-center justify-center gap-2 transition-colors"
           >
-            <Download className="w-3.5 h-3.5" />
-            <span>Download Complete west-ready ZIP ({projectName})</span>
-          </a>
+            {isExporting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+            <span>{isExporting ? 'Saving & preparing ZIP…' : `Download Complete west-ready ZIP (${projectName})`}</span>
+          </button>
           <p className="text-[11px] text-slate-500 text-center">
             Includes <span className="font-mono">src/main.cpp</span>, <span className="font-mono">.overlay</span>, <span className="font-mono">prj.conf</span>, <span className="font-mono">CMakeLists.txt</span>, <span className="font-mono">west.yml</span>, schematic JSON, and Linux/Windows installers.
           </p>
@@ -409,17 +511,24 @@ export function ExportModal({ open, projectId, projectName, generated, onClose, 
 
           {generated ? (
             <div className="pt-2 border-t border-[#E2E8F0] space-y-1.5">
-              <div className="text-[11px] font-medium text-slate-500">Individual Generated Files</div>
-              {generated.files.map((f) => (
-                <button
-                  key={f.path}
-                  onClick={() => downloadText(f.path.split('/').pop() ?? 'file.txt', f.content)}
-                  className="w-full px-3 py-1.5 rounded-md border border-[#E2E8F0] hover:bg-slate-50 flex items-center justify-between text-left"
-                >
-                  <span className="font-mono text-[11px] text-[#0F172A] truncate">{f.path}</span>
-                  <Download className="w-3 h-3 text-slate-400 shrink-0" />
-                </button>
-              ))}
+              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                <span className="font-medium">Individual Generated Files</span>
+                <span className="text-[10px] text-slate-400">ZIP preserves exact subfolders</span>
+              </div>
+              {generated.files.map((f) => {
+                const safeFlatName = f.path.replace(/\//g, '__');
+                return (
+                  <button
+                    key={f.path}
+                    onClick={() => downloadText(safeFlatName, f.content)}
+                    title={`Download as ${safeFlatName} (use ZIP above to keep ${f.path} folder structure)`}
+                    className="w-full px-3 py-1.5 rounded-md border border-[#E2E8F0] hover:bg-slate-50 flex items-center justify-between text-left gap-2"
+                  >
+                    <span className="font-mono text-[11px] text-[#0F172A] truncate">{f.path}</span>
+                    <Download className="w-3 h-3 text-slate-400 shrink-0" />
+                  </button>
+                );
+              })}
             </div>
           ) : (
             <div className="pt-2 text-center">
@@ -441,6 +550,8 @@ interface SettingsModalProps {
   open: boolean;
   showGrid: boolean;
   snapToGrid: boolean;
+  boardTarget?: 'nrf52840dk/nrf52840' | 'nice_nano@2.0.0/nrf52840';
+  onChangeBoardTarget?: (target: 'nrf52840dk/nrf52840' | 'nice_nano@2.0.0/nrf52840') => void;
   toolchain: ToolchainStatusResponse | null;
   jlinkStatus: JlinkStatusResponse | null;
   workspaceStatus: WorkspaceStatusResponse | null;
@@ -459,6 +570,8 @@ export function SettingsModal({
   open,
   showGrid,
   snapToGrid,
+  boardTarget = 'nrf52840dk/nrf52840',
+  onChangeBoardTarget,
   toolchain,
   jlinkStatus,
   workspaceStatus,
@@ -477,7 +590,7 @@ export function SettingsModal({
   const [isDetecting, setIsDetecting] = useState(false);
   const [isReadingTarget, setIsReadingTarget] = useState(false);
   const [isSavingCfg, setIsSavingCfg] = useState(false);
-  const [workspaceDraft, setWorkspaceDraft] = useState<string>('');
+  const [workspaceDraft, setWorkspaceDraft] = useState<string | null>(null);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [workspaceMsg, setWorkspaceMsg] = useState<string | null>(null);
   const [isSavingWorkspace, setIsSavingWorkspace] = useState(false);
@@ -485,7 +598,7 @@ export function SettingsModal({
 
   if (!open) return null;
 
-  const currentWorkspaceInput = workspaceDraft || workspaceStatus?.root || '';
+  const currentWorkspaceInput = workspaceDraft !== null ? workspaceDraft : workspaceStatus?.root ?? '';
 
   const cfg: JlinkSettings = jlinkStatus?.settings ?? {
     runner: 'auto',
@@ -854,7 +967,7 @@ export function SettingsModal({
                   const res = await onSaveWorkspaceRoot(currentWorkspaceInput);
                   setIsSavingWorkspace(false);
                   if (res.ok) {
-                    setWorkspaceDraft('');
+                    setWorkspaceDraft(null);
                     setWorkspaceMsg('Workspace verified & saved outside app folder.');
                   } else {
                     setWorkspaceError(res.error ?? 'Invalid workspace directory.');
@@ -875,7 +988,7 @@ export function SettingsModal({
                   const res = await onSaveWorkspaceRoot(workspaceStatus.defaultRoot);
                   setIsSavingWorkspace(false);
                   if (res.ok) {
-                    setWorkspaceDraft('');
+                    setWorkspaceDraft(null);
                     setWorkspaceMsg('Reset to default user profile workspace.');
                   } else {
                     setWorkspaceError(res.error ?? 'Could not reset workspace.');
@@ -941,16 +1054,64 @@ export function SettingsModal({
             )}
           </div>
 
-          {/* Canvas Preferences */}
-          <div className="space-y-2 pb-3 border-b border-[#E2E8F0]">
+          {/* nRF52840 ProMicro Hardware Resources (moved from left toolbar) */}
+          <div className="space-y-2 pb-4 border-b border-[#E2E8F0]">
+            <div className="flex items-center gap-2">
+              <Cpu className="w-3.5 h-3.5 text-[#0070C5]" />
+              <span className="font-semibold text-[#0F172A]">nRF52840 ProMicro Resources</span>
+            </div>
+            <div className="grid grid-cols-4 gap-2 font-mono text-[10.5px] tabular-nums">
+              <div className="p-2 rounded-md bg-slate-50 border border-[#E2E8F0]">
+                <div className="text-slate-400">Core</div>
+                <div className="text-slate-800 font-semibold">M4F 64MHz</div>
+              </div>
+              <div className="p-2 rounded-md bg-slate-50 border border-[#E2E8F0]">
+                <div className="text-slate-400">Flash</div>
+                <div className="text-slate-800 font-semibold">1024 KB</div>
+              </div>
+              <div className="p-2 rounded-md bg-slate-50 border border-[#E2E8F0]">
+                <div className="text-slate-400">SRAM</div>
+                <div className="text-slate-800 font-semibold">256 KB</div>
+              </div>
+              <div className="p-2 rounded-md bg-slate-50 border border-[#E2E8F0]">
+                <div className="text-slate-400">SAADC Pins</div>
+                <div className="text-slate-800 font-semibold">0.02/29/31</div>
+              </div>
+            </div>
+            <div className="text-[11px] text-slate-500 leading-relaxed">
+              Shared base addrs: <span className="font-mono text-slate-700">i2c0/spi0</span> (0x40003000) and <span className="font-mono text-slate-700">i2c1/spi1</span> (0x40004000).
+            </div>
+          </div>
+
+          {/* Grid, Routing & Build Preferences (moved from left toolbar) */}
+          <div className="space-y-2 pb-4 border-b border-[#E2E8F0]">
+            <div className="font-semibold text-[#0F172A]">Grid &amp; Routing Options</div>
+            {onChangeBoardTarget && (
+              <label className="flex items-center justify-between gap-3">
+                <span className="text-slate-700">Zephyr Board Target (HWMv2)</span>
+                <select
+                  value={boardTarget}
+                  onChange={(e) =>
+                    onChangeBoardTarget(e.target.value as 'nrf52840dk/nrf52840' | 'nice_nano@2.0.0/nrf52840')
+                  }
+                  className="h-[28px] px-2 rounded-md border border-[#E2E8F0] bg-white font-mono text-[11px] focus:outline-none focus:border-[#0070C5]"
+                >
+                  <option value="nrf52840dk/nrf52840">nrf52840dk/nrf52840</option>
+                  <option value="nice_nano@2.0.0/nrf52840">nice_nano@2.0.0/nrf52840</option>
+                </select>
+              </label>
+            )}
             <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-slate-700">Display 16px Orthogonal Dot Grid</span>
+              <span className="text-slate-700">Show 16px orthogonal dot grid</span>
               <input type="checkbox" checked={showGrid} onChange={onToggleGrid} className="rounded border-slate-300 accent-[#0070C5]" />
             </label>
             <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-slate-700">Snap Components to 16px Grid</span>
+              <span className="text-slate-700">Snap blocks to 16px grid</span>
               <input type="checkbox" checked={snapToGrid} onChange={onToggleSnap} className="rounded border-slate-300 accent-[#0070C5]" />
             </label>
+            <div className="text-[11px] text-slate-500 pt-0.5">
+              Orthogonal Manhattan routing with live overlap checking and crossing jump markers.
+            </div>
           </div>
 
           {/* Host Zephyr Toolchain Probe */}

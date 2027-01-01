@@ -7,14 +7,14 @@ import {
   Cpu,
   Download,
   FolderOpen,
+  Hammer,
   LayoutGrid,
+  Play,
   Settings,
-  Zap,
   Loader2,
   TerminalSquare,
   FileCode2,
 } from 'lucide-react';
-import { TARGET_BOARD_NAME } from '../data/componentLibrary';
 import {
   EXAMPLE_CATEGORIES,
   type ExampleCategory,
@@ -24,14 +24,14 @@ import type { WorkspaceTab } from '../types/schematic';
 
 interface TopBarProps {
   projectName: string;
-  filename: string;
+  filename?: string;
   activeTab: WorkspaceTab;
   isBuilding: boolean;
   isSaving: boolean;
   isLoadingExample?: boolean;
   examples: PresetExampleMeta[];
   onChangeTab: (tab: WorkspaceTab) => void;
-  onGenerateCode: () => void;
+  onGenerateCode?: () => void;
   onBuild: () => void;
   onBuildAndGenerate: () => void;
   onCleanBuild: () => void;
@@ -44,14 +44,12 @@ interface TopBarProps {
 
 export function TopBar({
   projectName,
-  filename,
   activeTab,
   isBuilding,
   isSaving,
   isLoadingExample = false,
   examples,
   onChangeTab,
-  onGenerateCode,
   onBuild,
   onBuildAndGenerate,
   onCleanBuild,
@@ -305,25 +303,14 @@ export function TopBar({
           )}
         </div>
 
-        <div className="hidden xl:flex items-center gap-1.5 text-[12px] text-white/75 min-w-0">
+        <div className="hidden sm:flex items-center gap-1.5 text-[12px] text-white/75 min-w-0">
           <span className="text-white/40">/</span>
-          <span className="truncate max-w-[140px] font-medium text-white/90 whitespace-nowrap" title={projectName}>
+          <span className="truncate max-w-[200px] font-medium text-white whitespace-nowrap" title={projectName}>
             {projectName}
           </span>
-          <span className="text-white/40">/</span>
-          <span className="font-mono text-[11.5px] text-white whitespace-nowrap">{filename}</span>
           {isSaving && (
             <span className="text-[10.5px] text-[#7DD2F7] ml-1 whitespace-nowrap">Saving…</span>
           )}
-        </div>
-
-        {/* Dedicated Target Hardware Badge (nRF52840 ProMicro only) */}
-        <div
-          className="ml-0.5 h-[30px] px-2.5 rounded-md border border-white/25 bg-white/15 text-[12px] font-medium text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          title="Dedicated target hardware: nRF52840 Pro Micro (nice!nano v2 / SuperMini compatible)"
-        >
-          <Cpu className="w-3.5 h-3.5 text-[#7DD2F7] shrink-0" strokeWidth={1.75} />
-          <span className="font-mono text-[11.5px]">{TARGET_BOARD_NAME}</span>
         </div>
       </div>
 
@@ -367,24 +354,20 @@ export function TopBar({
         </button>
       </nav>
 
-      {/* Right Zone: Unique Non-Duplicate Actions */}
+      {/* Right Zone: Build, Flash, and Settings */}
       <div className="flex items-center gap-1.5 shrink-0">
-        <button
-          onClick={onGenerateCode}
-          className="h-[30px] px-2.5 rounded-md border border-white/25 bg-white/15 hover:bg-white/25 hover:border-white/40 text-[12px] font-medium text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
-        >
-          <Code2 className="w-3.5 h-3.5 text-[#7DD2F7]" strokeWidth={1.75} />
-          <span className="hidden lg:inline">Generate Code</span>
-        </button>
-
         <div className="relative flex items-center shrink-0" ref={buildRef}>
           <button
             onClick={onBuild}
             disabled={isBuilding}
             className="h-[30px] px-3 rounded-l-md bg-white hover:bg-[#F0F7FD] disabled:opacity-75 text-[#0070C5] text-[12px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors shadow-[0_1px_2px_rgba(0,0,0,0.18)]"
           >
-            {isBuilding && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-            <span>Build (Zephyr C/C++)</span>
+            {isBuilding ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Hammer className="w-3.5 h-3.5" strokeWidth={1.85} />
+            )}
+            <span>Build</span>
           </button>
           <button
             onClick={() => setBuildMenuOpen((v) => !v)}
@@ -422,20 +405,21 @@ export function TopBar({
 
         <button
           onClick={onOpenFlash}
-          title="Flash nRF52840 Pro Micro via J-Link SWD"
+          title="Flash firmware via J-Link SWD"
           className="h-[30px] px-2.5 rounded-md border border-white/30 bg-[#7929D2] hover:bg-[#641DB3] text-[12px] font-medium text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors shadow-[0_1px_3px_rgba(0,0,0,0.2)]"
         >
-          <Zap className="w-3.5 h-3.5 text-[#7DD2F7]" strokeWidth={2} />
-          <span className="hidden lg:inline">Flash (J-Link SWD)</span>
+          <Play className="w-3 h-3 fill-[#7DD2F7] text-[#7DD2F7]" strokeWidth={2} />
+          <span>Flash</span>
         </button>
 
         <button
           onClick={onOpenSettings}
-          title="Settings — J-Link SWD & Host Toolchain"
-          aria-label="Settings — J-Link SWD and Host Toolchain"
-          className="h-[30px] w-[30px] rounded-md border border-white/25 bg-white/15 hover:bg-white/25 hover:border-white/40 text-white flex items-center justify-center shrink-0 transition-colors"
+          title="Settings — Hardware Resources, Grid & Routing, J-Link SWD, Toolchain"
+          aria-label="Settings"
+          className="h-[30px] px-2.5 rounded-md border border-white/25 bg-white/15 hover:bg-white/25 hover:border-white/40 text-[12px] font-medium text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
         >
           <Settings className="w-3.5 h-3.5" strokeWidth={1.75} />
+          <span className="hidden md:inline">Settings</span>
         </button>
       </div>
     </header>

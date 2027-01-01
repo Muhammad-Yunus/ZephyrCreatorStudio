@@ -1,6 +1,6 @@
 import type React from 'react';
-import { Bluetooth, Cpu, HardDrive, Shield, Terminal, Usb, Wifi } from 'lucide-react';
-import { HEADER_COLORS, SIGNAL_COLORS } from '../data/componentLibrary';
+import { ComponentLibraryIcon } from '../utils/componentIcons';
+import { COMPONENT_LIBRARY, HEADER_COLORS, SIGNAL_COLORS } from '../data/componentLibrary';
 import type { SchematicNode, SchematicPort, ToolMode } from '../types/schematic';
 
 interface SchematicNodeCardProps {
@@ -65,7 +65,7 @@ function PortHandle({
       <button
         type="button"
         onMouseDown={(e) => {
-          if (isWireMode) e.stopPropagation();
+          e.stopPropagation();
         }}
         onClick={(e) => {
           e.stopPropagation();
@@ -82,7 +82,7 @@ function PortHandle({
               : color,
           backgroundColor: isWireSource ? color : compatibility === 'compatible' ? '#D1FAE5' : '#FFFFFF',
         }}
-        className={`absolute w-[8px] h-[8px] border-[1.5px] z-20 transition-transform ${
+        className={`absolute w-[8px] h-[8px] border-[1.5px] z-20 transition-transform before:content-[''] before:absolute before:-inset-[4px] ${
           isWireMode ? 'hover:scale-150 cursor-crosshair' : 'cursor-pointer hover:scale-125'
         } ${
           isWireSource
@@ -142,7 +142,7 @@ export function SchematicNodeCard({
               <button
                 type="button"
                 onMouseDown={(e) => {
-                  if (isWireMode) e.stopPropagation();
+                  e.stopPropagation();
                 }}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -216,14 +216,15 @@ export function SchematicNodeCard({
 
   // AND Gate (64x64: ports a=16, b=48, y=32 — exact 16px grid dots)
   if (node.type === 'and_gate') {
+    const active = isSelected || isHighlighted;
     return (
       <div
         onMouseDown={(e) => onMouseDownNode(e, node)} onDoubleClick={(e) => { e.stopPropagation(); onDoubleClickNode(node); }}
         style={{ left: node.x, top: node.y, width: node.width, height: node.height }}
-        className={`absolute select-none cursor-move ${isSelected ? 'drop-shadow-[0_0_0_2px_rgba(2,132,199,0.5)]' : ''}`}
+        className={`absolute select-none cursor-move ${active ? 'drop-shadow-[0_0_0_2px_rgba(2,132,199,0.5)]' : ''}`}
       >
         <svg width={node.width} height={node.height} viewBox="0 0 64 64">
-          <path d="M10 8 H32 A24 24 0 0 1 32 56 H10 Z" fill="#FFFFFF" stroke={isSelected ? '#0284C7' : '#334155'} strokeWidth="1.4" />
+          <path d="M10 8 H32 A24 24 0 0 1 32 56 H10 Z" fill="#FFFFFF" stroke={active ? '#0284C7' : '#334155'} strokeWidth="1.4" />
           <line x1="0" y1="16" x2="10" y2="16" stroke="#334155" strokeWidth="1.4" />
           <line x1="0" y1="48" x2="10" y2="48" stroke="#334155" strokeWidth="1.4" />
           <line x1="56" y1="32" x2="64" y2="32" stroke="#334155" strokeWidth="1.4" />
@@ -237,14 +238,15 @@ export function SchematicNodeCard({
 
   // OR Gate (64x64: ports a=16, b=48, y=32 — exact 16px grid dots)
   if (node.type === 'or_gate') {
+    const active = isSelected || isHighlighted;
     return (
       <div
         onMouseDown={(e) => onMouseDownNode(e, node)} onDoubleClick={(e) => { e.stopPropagation(); onDoubleClickNode(node); }}
         style={{ left: node.x, top: node.y, width: node.width, height: node.height }}
-        className="absolute select-none cursor-move"
+        className={`absolute select-none cursor-move ${active ? 'drop-shadow-[0_0_0_2px_rgba(2,132,199,0.5)]' : ''}`}
       >
         <svg width={node.width} height={node.height} viewBox="0 0 64 64">
-          <path d="M8 8 Q22 32 8 56 Q34 56 54 32 Q34 8 8 8 Z" fill="#FFFFFF" stroke={isSelected ? '#0284C7' : '#334155'} strokeWidth="1.4" />
+          <path d="M8 8 Q22 32 8 56 Q34 56 54 32 Q34 8 8 8 Z" fill="#FFFFFF" stroke={active ? '#0284C7' : '#334155'} strokeWidth="1.4" />
           <line x1="0" y1="16" x2="12" y2="16" stroke="#334155" strokeWidth="1.4" />
           <line x1="0" y1="48" x2="12" y2="48" stroke="#334155" strokeWidth="1.4" />
           <line x1="54" y1="32" x2="64" y2="32" stroke="#334155" strokeWidth="1.4" />
@@ -258,15 +260,16 @@ export function SchematicNodeCard({
 
   // NOT Gate (48x32: ports a=16, y=16 — exact 16px grid dots)
   if (node.type === 'not_gate') {
+    const active = isSelected || isHighlighted;
     return (
       <div
         onMouseDown={(e) => onMouseDownNode(e, node)} onDoubleClick={(e) => { e.stopPropagation(); onDoubleClickNode(node); }}
         style={{ left: node.x, top: node.y, width: node.width, height: node.height }}
-        className="absolute select-none cursor-move"
+        className={`absolute select-none cursor-move ${active ? 'drop-shadow-[0_0_0_2px_rgba(2,132,199,0.5)]' : ''}`}
       >
         <svg width={node.width} height={node.height} viewBox="0 0 48 32">
-          <polygon points="8,4 34,16 8,28" fill="#FFFFFF" stroke={isSelected ? '#0284C7' : '#334155'} strokeWidth="1.4" />
-          <circle cx="38" cy="16" r="3.5" fill="#FFFFFF" stroke={isSelected ? '#0284C7' : '#334155'} strokeWidth="1.4" />
+          <polygon points="8,4 34,16 8,28" fill="#FFFFFF" stroke={active ? '#0284C7' : '#334155'} strokeWidth="1.4" />
+          <circle cx="38" cy="16" r="3.5" fill="#FFFFFF" stroke={active ? '#0284C7' : '#334155'} strokeWidth="1.4" />
           <line x1="0" y1="16" x2="8" y2="16" stroke="#334155" strokeWidth="1.4" />
           <line x1="41.5" y1="16" x2="48" y2="16" stroke="#334155" strokeWidth="1.4" />
         </svg>
@@ -277,18 +280,34 @@ export function SchematicNodeCard({
     );
   }
 
-  // D Flip-Flop (64x64: ports d_in=16, q_out=48, clk_in=16)
+  // D Flip-Flop (64x64: ports d_in=left@16, clk_in=left@48, q_out=right@16)
   if (node.type === 'dff') {
+    const active = isSelected || isHighlighted;
     return (
       <div
         onMouseDown={(e) => onMouseDownNode(e, node)} onDoubleClick={(e) => { e.stopPropagation(); onDoubleClickNode(node); }}
         style={{ left: node.x, top: node.y, width: node.width, height: node.height }}
         className={`absolute select-none bg-[#F8FAFC] border rounded-[2px] cursor-move ${
-          isSelected ? 'border-sky-600 ring-2 ring-sky-200' : 'border-[#475569]'
+          active ? 'border-sky-600 ring-2 ring-sky-200' : 'border-[#475569]'
         }`}
       >
+        <svg width={node.width} height={node.height} viewBox="0 0 64 64" className="pointer-events-none block">
+          <text x="8" y="19" fontSize="10" fontFamily="monospace" fontWeight="600" fill="#0F172A">D</text>
+          <text x="54" y="19" textAnchor="end" fontSize="10" fontFamily="monospace" fontWeight="600" fill="#0F172A">Q</text>
+          <polygon points="0,41 7,47 0,53" fill="none" stroke="#334155" strokeWidth="1.2" />
+          <text x="10" y="50" fontSize="8" fontFamily="monospace" fill="#475569">CLK</text>
+          <text x="32" y="35" textAnchor="middle" fontSize="8" fontFamily="monospace" fill="#64748B">DFF</text>
+        </svg>
         {node.ports.map((port) => (
-          <PortHandle key={port.id} node={node} port={port} isWireMode={isWireMode} isWireSource={activeWirePort?.nodeId === node.id && activeWirePort?.portId === port.id} compatibility={getPortCompatibility?.(node, port) ?? null} onClickPort={onClickPort} />
+          <PortHandle
+            key={port.id}
+            node={node}
+            port={{ ...port, label: '' }}
+            isWireMode={isWireMode}
+            isWireSource={activeWirePort?.nodeId === node.id && activeWirePort?.portId === port.id}
+            compatibility={getPortCompatibility?.(node, port) ?? null}
+            onClickPort={onClickPort}
+          />
         ))}
       </div>
     );
@@ -296,12 +315,13 @@ export function SchematicNodeCard({
 
   // Schmitt Trigger (48x32: ports in=16, out=16)
   if (node.type === 'schmitt') {
+    const active = isSelected || isHighlighted;
     return (
       <div
         onMouseDown={(e) => onMouseDownNode(e, node)} onDoubleClick={(e) => { e.stopPropagation(); onDoubleClickNode(node); }}
         style={{ left: node.x, top: node.y, width: node.width, height: node.height }}
         className={`absolute select-none bg-white border rounded-[2px] cursor-move flex items-center justify-center ${
-          isSelected ? 'border-sky-600 ring-2 ring-sky-200' : 'border-[#475569]'
+          active ? 'border-sky-600 ring-2 ring-sky-200' : 'border-[#475569]'
         }`}
       >
         <svg width="26" height="20" viewBox="0 0 26 20" className="text-slate-700">
@@ -375,14 +395,18 @@ export function SchematicNodeCard({
             <div className="px-1.5 py-0.5 bg-white border border-slate-300 rounded-[2px] text-[8.5px] font-mono text-slate-700 tabular-nums w-fit">
               {String(node.properties.baudRate ?? 115200)} bps
             </div>
-            {String(node.properties.txMessage ?? '').trim() && (
-              <div
-                title={String(node.properties.txMessage ?? '')}
-                className="px-1 py-0.5 bg-sky-50 border border-sky-200 rounded-[2px] text-[7.5px] font-mono text-sky-800 truncate max-w-[78px]"
-              >
-                &quot;{String(node.properties.txMessage ?? '').trim()}&quot;
-              </div>
-            )}
+          </div>
+        )}
+
+        {node.type === 'text_const' && (
+          <div className="mt-5 self-center flex flex-col items-center gap-0.5 max-w-[132px]">
+            <div
+              title={String(node.properties.text ?? '')}
+              className="px-1.5 py-0.5 bg-sky-50 border border-sky-200 rounded-[2px] text-[8px] font-mono text-sky-800 truncate max-w-[126px]"
+            >
+              &quot;{String(node.properties.text ?? '').trim() || '(empty)'}&quot;
+              {node.properties.appendCrlf !== false ? '\\r\\n' : ''}
+            </div>
           </div>
         )}
 
@@ -416,40 +440,14 @@ export function SchematicNodeCard({
           </div>
         )}
 
-        {/* Vector badges for Wireless & RTOS blocks */}
-        {(node.type === 'ble_peripheral' || node.type === 'ble_nus' || node.type === 'ble_beacon' || node.type === 'ble_central') && (
-          <div className="mt-2 p-1.5 rounded bg-white border border-indigo-200 text-indigo-700">
-            <Bluetooth className="w-5 h-5" strokeWidth={1.6} />
-          </div>
-        )}
-        {node.type === 'openthread' && (
-          <div className="mt-2 p-1.5 rounded bg-white border border-indigo-200 text-indigo-700">
-            <Wifi className="w-5 h-5" strokeWidth={1.6} />
-          </div>
-        )}
-        {node.type === 'usb_cdc' && (
-          <div className="mt-2 p-1.5 rounded bg-white border border-blue-200 text-blue-700">
-            <Usb className="w-5 h-5" strokeWidth={1.6} />
-          </div>
-        )}
-        {node.type === 'shell' && (
-          <div className="mt-2 p-1.5 rounded bg-white border border-slate-300 text-slate-700">
-            <Terminal className="w-5 h-5" strokeWidth={1.6} />
-          </div>
-        )}
-        {node.type === 'nvs' && (
-          <div className="mt-2 p-1.5 rounded bg-white border border-slate-300 text-slate-700">
-            <HardDrive className="w-5 h-5" strokeWidth={1.6} />
-          </div>
-        )}
-        {(node.type === 'watchdog' || node.type === 'mcuboot') && (
-          <div className="mt-2 p-1.5 rounded bg-white border border-slate-300 text-slate-700">
-            <Shield className="w-5 h-5" strokeWidth={1.6} />
-          </div>
-        )}
-        {(node.type === 'k_thread' || node.type === 'k_work' || node.type === 'k_msgq' || node.type === 'k_mutex' || node.type === 'pm_mgmt' || node.type === 'dcdc') && (
-          <div className="mt-2 p-1.5 rounded bg-white border border-slate-300 text-slate-600">
-            <Cpu className="w-4 h-4" strokeWidth={1.6} />
+        {/* Consistent vector icon badges for ALL peripheral, wireless, storage & RTOS blocks */}
+        {!['clock', 'lfclk', 'pwm', 'uart', 'text_const', 'control_reg', 'status_reg'].includes(node.type) && (
+          <div className="mt-2 p-1 rounded bg-white border border-slate-200/90 shadow-[0_1px_1px_rgba(15,23,42,0.04)] flex items-center justify-center">
+            <ComponentLibraryIcon
+              type={node.type}
+              group={COMPONENT_LIBRARY.find((c) => c.type === node.type)?.group ?? 'RTOS & SDK'}
+              className="w-4 h-4"
+            />
           </div>
         )}
       </div>
