@@ -2,13 +2,17 @@ import { useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   Download,
   FolderOpen,
   FolderPlus,
+  Grid3x3,
   Play,
   RefreshCw,
   Settings,
+  Terminal,
   Trash2,
   X,
   XCircle,
@@ -566,6 +570,44 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
+type SettingsSectionId = 'jlink' | 'hardware' | 'workspace' | 'toolchain' | 'grid';
+
+interface SettingsTreeGroup {
+  id: string;
+  label: string;
+  items: Array<{
+    id: SettingsSectionId;
+    label: string;
+    icon: typeof Zap;
+  }>;
+}
+
+const SETTINGS_TREE: SettingsTreeGroup[] = [
+  {
+    id: 'grp_hw',
+    label: 'Hardware & Flash',
+    items: [
+      { id: 'jlink', label: 'J-Link SWD Probe', icon: Zap },
+      { id: 'hardware', label: 'nRF52840 Resources', icon: Cpu },
+    ],
+  },
+  {
+    id: 'grp_build',
+    label: 'Build & Workspace',
+    items: [
+      { id: 'workspace', label: 'Project Workspace', icon: FolderOpen },
+      { id: 'toolchain', label: 'Host Toolchain', icon: Terminal },
+    ],
+  },
+  {
+    id: 'grp_editor',
+    label: 'Editor',
+    items: [
+      { id: 'grid', label: 'Grid & Routing', icon: Grid3x3 },
+    ],
+  },
+];
+
 export function SettingsModal({
   open,
   showGrid,
@@ -585,6 +627,12 @@ export function SettingsModal({
   onToggleSnap,
   onClose,
 }: SettingsModalProps) {
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>('jlink');
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
+    grp_hw: true,
+    grp_build: true,
+    grp_editor: true,
+  });
   const [detectResult, setDetectResult] = useState<JlinkDetectResponse | null>(null);
   const [targetResult, setTargetResult] = useState<JlinkTargetResponse | null>(null);
   const [isDetecting, setIsDetecting] = useState(false);
@@ -597,6 +645,13 @@ export function SettingsModal({
   const [isSyncingWorkspace, setIsSyncingWorkspace] = useState(false);
 
   if (!open) return null;
+
+  const toggleGroup = (groupId: string) => {
+    setExpandedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
+  };
+
+  const activeGroup = SETTINGS_TREE.find((g) => g.items.some((i) => i.id === activeSection));
+  const activeItem = activeGroup?.items.find((i) => i.id === activeSection);
 
   const currentWorkspaceInput = workspaceDraft !== null ? workspaceDraft : workspaceStatus?.root ?? '';
 
@@ -686,505 +741,671 @@ export function SettingsModal({
 
   return (
     <div className="fixed inset-0 bg-slate-900/35 backdrop-blur-[1px] z-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-[560px] bg-white border border-[#E2E8F0] rounded-xl shadow-xl overflow-hidden">
-        <div className="h-[2.5px] bg-gradient-to-r from-[#0070C5] via-[#338DD1] to-[#9454DB]" />
-        <div className="px-4 py-3 border-b border-[#E2E8F0] flex items-center justify-between bg-[#F8FAFC]">
+      <div className="w-full max-w-[780px] bg-white border border-[#E2E8F0] rounded-xl shadow-xl overflow-hidden flex flex-col max-h-[84vh]">
+        <div className="h-[2.5px] bg-gradient-to-r from-[#0070C5] via-[#338DD1] to-[#9454DB] shrink-0" />
+        <div className="px-4 py-3 border-b border-[#E2E8F0] flex items-center justify-between bg-[#F8FAFC] shrink-0">
           <h3 className="text-[13.5px] font-semibold text-[#0F172A] flex items-center gap-1.5">
             <Settings className="w-4 h-4 text-[#9454DB]" />
-            <span>Settings — J-Link SWD &amp; Host Toolchain</span>
+            <span>Settings</span>
+            {activeGroup && activeItem && (
+              <span className="text-[12px] font-normal text-slate-400 flex items-center gap-1 ml-1">
+                <span>/</span>
+                <span>{activeGroup.label}</span>
+                <span>/</span>
+                <span className="text-slate-600 font-medium">{activeItem.label}</span>
+              </span>
+            )}
           </h3>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-700">
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-700" title="Close">
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-4 space-y-4 text-[12px] max-h-[80vh] overflow-y-auto">
-          {/* Primary Section: J-Link SWD Probe & nRF52840 Target */}
-          <div className="space-y-2.5 pb-4 border-b border-[#E2E8F0]">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Zap className="w-3.5 h-3.5 text-[#9454DB]" />
-                <span className="font-semibold text-[#0F172A]">J-Link SWD Probe &amp; Target</span>
-                {isSavingCfg && <span className="text-[10px] text-slate-400">Saving…</span>}
-              </div>
-              <button
-                onClick={onRefreshJlink}
-                className="text-[11px] text-[#0070C5] hover:underline flex items-center gap-1"
-              >
-                <RefreshCw className="w-3 h-3" />
-                <span>Re-check CLI</span>
-              </button>
-            </div>
+        {/* Eclipse-style two-pane body: Left category tree + Right detail page */}
+        <div className="flex flex-1 min-h-[380px] max-h-[520px] overflow-hidden">
+          {/* Left Navigation Tree */}
+          <nav
+            aria-label="Settings categories"
+            className="w-[228px] shrink-0 bg-[#F8FAFC] border-r border-[#E2E8F0] p-2 overflow-y-auto select-none space-y-1"
+          >
+            {SETTINGS_TREE.map((group) => {
+              const isExpanded = expandedGroups[group.id] !== false;
+              return (
+                <div key={group.id} className="space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup(group.id)}
+                    className="w-full flex items-center gap-1.5 px-1.5 py-1.5 rounded-md text-[11px] font-semibold text-slate-600 hover:bg-slate-200/60 transition-colors"
+                  >
+                    {isExpanded ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    )}
+                    <span className="truncate">{group.label}</span>
+                  </button>
 
-            {/* Host J-Link CLI availability */}
-            <div className="rounded-lg border border-[#E2E8F0] bg-[#FCFDFF] p-2 font-mono text-[10.5px] flex flex-wrap items-center gap-x-4 gap-y-1">
-              {(jlinkStatus?.tools ?? [
-                { name: 'JLinkExe', found: false },
-                { name: 'nrfjprog', found: false },
-              ]).map((t) => (
-                <span key={t.name} className="flex items-center gap-1 text-slate-700">
-                  {t.found ? (
-                    <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
-                  ) : (
-                    <XCircle className="w-3 h-3 text-amber-500 shrink-0" />
-                  )}
-                  <span>{t.name}</span>
-                  <span className="text-slate-400">{t.found ? '(found)' : '(missing)'}</span>
-                </span>
-              ))}
-            </div>
-
-            {/* J-Link Config Fields */}
-            <div className="grid grid-cols-2 gap-2.5">
-              <label className="space-y-1">
-                <span className="text-[11px] text-slate-500 font-medium">Flash Runner</span>
-                <select
-                  value={cfg.runner}
-                  onChange={(e) => void handlePatch({ runner: e.target.value as JlinkSettings['runner'] })}
-                  className="w-full h-[30px] px-2 rounded-md border border-[#E2E8F0] bg-white text-[11.5px] focus:outline-none focus:border-[#0070C5]"
-                >
-                  <option value="auto">Auto (JLinkExe → nrfjprog)</option>
-                  <option value="jlink">SEGGER JLinkExe</option>
-                  <option value="nrfjprog">Nordic nrfjprog</option>
-                </select>
-              </label>
-
-              <label className="space-y-1">
-                <span className="text-[11px] text-slate-500 font-medium">Target Device</span>
-                <input
-                  value={cfg.device}
-                  onChange={(e) => void handlePatch({ device: e.target.value.replace(/[^a-zA-Z0-9_-]/g, '') })}
-                  className="w-full h-[30px] px-2 rounded-md border border-[#E2E8F0] font-mono text-[11.5px] focus:outline-none focus:border-[#0070C5]"
-                />
-              </label>
-
-              <label className="space-y-1">
-                <span className="text-[11px] text-slate-500 font-medium">SWD Clock Speed (kHz)</span>
-                <select
-                  value={cfg.speedKhz}
-                  onChange={(e) => void handlePatch({ speedKhz: Number(e.target.value) })}
-                  className="w-full h-[30px] px-2 rounded-md border border-[#E2E8F0] bg-white font-mono text-[11.5px] focus:outline-none focus:border-[#0070C5]"
-                >
-                  <option value={1000}>1000 kHz (1 MHz)</option>
-                  <option value={2000}>2000 kHz (2 MHz)</option>
-                  <option value={4000}>4000 kHz (4 MHz · Default)</option>
-                  <option value={8000}>8000 kHz (8 MHz)</option>
-                  <option value={12000}>12000 kHz (12 MHz)</option>
-                </select>
-              </label>
-
-              <label className="space-y-1">
-                <span className="text-[11px] text-slate-500 font-medium">Probe Serial (optional)</span>
-                <input
-                  value={cfg.serialNumber}
-                  placeholder="Auto-detect"
-                  onChange={(e) => void handlePatch({ serialNumber: e.target.value.replace(/\D/g, '').slice(0, 16) })}
-                  className="w-full h-[30px] px-2 rounded-md border border-[#E2E8F0] font-mono text-[11.5px] focus:outline-none focus:border-[#0070C5]"
-                />
-              </label>
-            </div>
-
-            <div className="flex items-center gap-5 pt-0.5 text-[11.5px] text-slate-700">
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={cfg.verifyAfterFlash}
-                  onChange={(e) => void handlePatch({ verifyAfterFlash: e.target.checked })}
-                  className="rounded border-slate-300 accent-[#0070C5]"
-                />
-                <span>Verify after flash</span>
-              </label>
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={cfg.resetAfterFlash}
-                  onChange={(e) => void handlePatch({ resetAfterFlash: e.target.checked })}
-                  className="rounded border-slate-300 accent-[#0070C5]"
-                />
-                <span>Reset &amp; run after flash</span>
-              </label>
-            </div>
-
-            {/* Real Detect & Target Read Buttons */}
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => void handleDetect()}
-                disabled={isDetecting}
-                className="h-[32px] px-3 rounded-md border border-[#0070C5] bg-[#0070C5]/[0.06] hover:bg-[#0070C5]/[0.12] text-[#0070C5] font-medium flex items-center justify-center gap-1.5 disabled:opacity-60"
-              >
-                {isDetecting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
-                <span>{isDetecting ? 'Scanning USB…' : 'Detect J-Link'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleReadTarget()}
-                disabled={isReadingTarget}
-                className="h-[32px] px-3 rounded-md bg-[#9454DB] hover:bg-[#7929D2] text-white font-medium flex items-center justify-center gap-1.5 disabled:opacity-60"
-              >
-                {isReadingTarget ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[#7DD2F7]" />
-                )}
-                <span>{isReadingTarget ? 'Reading SWD…' : 'Read nRF52840 Target'}</span>
-              </button>
-            </div>
-
-            {/* Detect Result Readout */}
-            {detectResult && (
-              <div
-                className={`rounded-lg border p-2.5 space-y-1.5 text-[11px] ${
-                  detectResult.ok
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                    : 'border-amber-200 bg-amber-50/70 text-amber-900'
-                }`}
-              >
-                <div className="font-medium flex items-center gap-1.5">
-                  {detectResult.ok ? (
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  ) : (
-                    <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                  )}
-                  <span>{detectResult.message}</span>
-                </div>
-                {detectResult.probes.length > 0 && (
-                  <div className="space-y-1 pt-1">
-                    {detectResult.probes.map((p) => (
-                      <button
-                        key={p.serialNumber}
-                        type="button"
-                        onClick={() => void handlePatch({ serialNumber: p.serialNumber })}
-                        className={`w-full px-2 py-1 rounded border text-left font-mono text-[10.5px] flex items-center justify-between ${
-                          cfg.serialNumber === p.serialNumber
-                            ? 'border-[#0070C5] bg-white text-[#0070C5]'
-                            : 'border-emerald-300 bg-white/80 text-slate-800 hover:bg-white'
-                        }`}
-                      >
-                        <span>{p.productName} ({p.connection})</span>
-                        <span>SN: {p.serialNumber}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Target Read Result Readout */}
-            {targetResult && (
-              <div
-                className={`rounded-lg border p-2.5 space-y-1.5 text-[11px] ${
-                  targetResult.isNrf52840
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                    : 'border-rose-200 bg-rose-50/70 text-rose-900'
-                }`}
-              >
-                <div className="font-medium flex items-center gap-1.5">
-                  {targetResult.isNrf52840 ? (
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  ) : (
-                    <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                  )}
-                  <span>{targetResult.message}</span>
-                </div>
-                {targetResult.connected && (
-                  <div className="grid grid-cols-3 gap-2 pt-1 font-mono text-[10px]">
-                    <div className="bg-white/80 border border-slate-200 rounded px-2 py-1">
-                      <div className="text-slate-400">FICR PART</div>
-                      <div className="font-semibold text-slate-800">{targetResult.partCode ?? '—'}</div>
+                  {isExpanded && (
+                    <div className="pl-3 space-y-0.5 border-l border-slate-200 ml-[10px]">
+                      {group.items.map((item) => {
+                        const Icon = item.icon;
+                        const active = activeSection === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => setActiveSection(item.id)}
+                            className={`relative w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12px] transition-colors text-left ${
+                              active
+                                ? 'bg-[#0070C5]/[0.1] text-[#0070C5] font-medium'
+                                : 'text-slate-700 hover:bg-slate-200/55'
+                            }`}
+                          >
+                            {active && (
+                              <span className="absolute left-0 top-1 bottom-1 w-[2.5px] rounded-full bg-[#0070C5]" />
+                            )}
+                            <Icon
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                active
+                                  ? item.id === 'jlink'
+                                    ? 'text-[#9454DB]'
+                                    : 'text-[#0070C5]'
+                                  : 'text-slate-400'
+                              }`}
+                            />
+                            <span className="truncate">{item.label}</span>
+                          </button>
+                        );
+                      })}
                     </div>
-                    <div className="bg-white/80 border border-slate-200 rounded px-2 py-1">
-                      <div className="text-slate-400">VTref</div>
-                      <div className="font-semibold text-slate-800">
-                        {targetResult.vtrefVolts !== null ? `${targetResult.vtrefVolts.toFixed(2)} V` : '—'}
+                  )}
+                </div>
+              );
+            })}
+          </nav>
+
+          {/* Right Detail Pane */}
+          <div className="flex-1 min-w-0 p-5 text-[12px] overflow-y-auto bg-white">
+            {/* Section 1 (default): J-Link SWD Probe & nRF52840 Target */}
+            {activeSection === 'jlink' && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between pb-2 border-b border-[#E2E8F0]">
+                  <div className="flex items-center gap-2">
+                    <Zap className="w-4 h-4 text-[#9454DB]" />
+                    <div>
+                      <div className="font-semibold text-[13px] text-[#0F172A] leading-tight">
+                        J-Link SWD Probe &amp; Target
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Configure SWD flashing runner, clock speed, and target verification.
                       </div>
                     </div>
-                    <div className="bg-white/80 border border-slate-200 rounded px-2 py-1">
-                      <div className="text-slate-400">FLASH / RAM</div>
-                      <div className="font-semibold text-slate-800">
-                        {targetResult.flashKb ?? '—'}K / {targetResult.ramKb ?? '—'}K
-                      </div>
-                    </div>
+                    {isSavingCfg && <span className="text-[10px] text-slate-400 ml-1">Saving…</span>}
                   </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* External Project Workspace (strictly outside app folder) */}
-          <div className="space-y-2.5 pb-4 border-b border-[#E2E8F0]">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <FolderOpen className="w-3.5 h-3.5 text-[#0070C5] shrink-0" />
-                <span className="font-semibold text-[#0F172A] truncate">Project Workspace (External)</span>
-                {workspaceStatus?.outsideAppDir ? (
-                  <span className="inline-flex items-center gap-1 text-[10px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5 shrink-0">
-                    <CheckCircle2 className="w-2.5 h-2.5" />
-                    Outside App
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 text-[10px] font-mono text-rose-700 bg-rose-50 border border-rose-200 rounded px-1.5 py-0.5 shrink-0">
-                    <XCircle className="w-2.5 h-2.5" />
-                    Verify Path
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={onRefreshWorkspace}
-                className="text-[11px] text-[#0070C5] hover:underline flex items-center gap-1 shrink-0"
-              >
-                <RefreshCw className="w-3 h-3" />
-                <span>Verify</span>
-              </button>
-            </div>
-
-            <div className="space-y-1">
-              <span className="text-[11px] text-slate-500 font-medium">
-                Root Folder (stores <span className="font-mono">project.json</span>, <span className="font-mono">main.cysch</span>, generated code, and <span className="font-mono">build/</span>)
-              </span>
-              <input
-                value={currentWorkspaceInput}
-                onChange={(e) => {
-                  setWorkspaceDraft(e.target.value);
-                  setWorkspaceError(null);
-                  setWorkspaceMsg(null);
-                }}
-                placeholder={workspaceStatus?.defaultRoot ?? ''}
-                className="w-full h-[30px] px-2.5 rounded-md border border-[#E2E8F0] font-mono text-[11px] focus:outline-none focus:border-[#0070C5]"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                disabled={isSavingWorkspace}
-                onClick={async () => {
-                  setIsSavingWorkspace(true);
-                  setWorkspaceError(null);
-                  setWorkspaceMsg(null);
-                  const res = await onSaveWorkspaceRoot(currentWorkspaceInput);
-                  setIsSavingWorkspace(false);
-                  if (res.ok) {
-                    setWorkspaceDraft(null);
-                    setWorkspaceMsg('Workspace verified & saved outside app folder.');
-                  } else {
-                    setWorkspaceError(res.error ?? 'Invalid workspace directory.');
-                  }
-                }}
-                className="h-[28px] px-2.5 rounded-md bg-[#0070C5] hover:bg-[#005EA6] text-white text-[11px] font-medium disabled:opacity-60"
-              >
-                {isSavingWorkspace ? 'Saving…' : 'Save & Verify Path'}
-              </button>
-              <button
-                type="button"
-                disabled={isSavingWorkspace || !workspaceStatus?.defaultRoot}
-                onClick={async () => {
-                  if (!workspaceStatus?.defaultRoot) return;
-                  setIsSavingWorkspace(true);
-                  setWorkspaceError(null);
-                  setWorkspaceMsg(null);
-                  const res = await onSaveWorkspaceRoot(workspaceStatus.defaultRoot);
-                  setIsSavingWorkspace(false);
-                  if (res.ok) {
-                    setWorkspaceDraft(null);
-                    setWorkspaceMsg('Reset to default user profile workspace.');
-                  } else {
-                    setWorkspaceError(res.error ?? 'Could not reset workspace.');
-                  }
-                }}
-                className="h-[28px] px-2.5 rounded-md border border-[#E2E8F0] bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-medium"
-              >
-                Use Default
-              </button>
-              <button
-                type="button"
-                disabled={isSyncingWorkspace}
-                onClick={async () => {
-                  setIsSyncingWorkspace(true);
-                  setWorkspaceError(null);
-                  setWorkspaceMsg(null);
-                  try {
-                    await onSyncAllWorkspace();
-                    setWorkspaceMsg('All projects synced to external workspace.');
-                  } finally {
-                    setIsSyncingWorkspace(false);
-                  }
-                }}
-                className="h-[28px] px-2.5 rounded-md border border-[#66A9DC] bg-[#0070C5]/[0.06] hover:bg-[#0070C5]/[0.12] text-[#0070C5] text-[11px] font-medium flex items-center gap-1 disabled:opacity-60"
-              >
-                {isSyncingWorkspace && <RefreshCw className="w-3 h-3 animate-spin" />}
-                <span>Sync All Projects</span>
-              </button>
-            </div>
-
-            {workspaceError && (
-              <div className="rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-800 flex items-start gap-1.5">
-                <XCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-600" />
-                <span>{workspaceError}</span>
-              </div>
-            )}
-            {workspaceMsg && (
-              <div className="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800 flex items-start gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-600" />
-                <span>{workspaceMsg}</span>
-              </div>
-            )}
-
-            {workspaceStatus && (
-              <div className="rounded-lg border border-[#E2E8F0] bg-[#FCFDFF] p-2 font-mono text-[10px] text-slate-600 space-y-1">
-                <div className="truncate">
-                  <span className="text-slate-400">App Dir:   </span>
-                  <span className="text-slate-700">{workspaceStatus.appRoot}</span>
+                  <button
+                    type="button"
+                    onClick={onRefreshJlink}
+                    className="text-[11px] text-[#0070C5] hover:underline flex items-center gap-1 shrink-0"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Re-check CLI</span>
+                  </button>
                 </div>
-                <div className="truncate">
-                  <span className="text-slate-400">Workspace: </span>
-                  <span className="text-[#0070C5] font-medium">{workspaceStatus.root}</span>
-                </div>
-                <div className="flex items-center justify-between pt-0.5 text-slate-500">
-                  <span>
-                    Folders: {workspaceStatus.projects.length} · Writable: {workspaceStatus.writable ? 'Yes' : 'No'}
-                  </span>
-                  {workspaceStatus.legacyInsideAppExists && (
-                    <span className="text-amber-600">Legacy app/workspace exists</span>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
 
-          {/* nRF52840 ProMicro Hardware Resources (moved from left toolbar) */}
-          <div className="space-y-2 pb-4 border-b border-[#E2E8F0]">
-            <div className="flex items-center gap-2">
-              <Cpu className="w-3.5 h-3.5 text-[#0070C5]" />
-              <span className="font-semibold text-[#0F172A]">nRF52840 ProMicro Resources</span>
-            </div>
-            <div className="grid grid-cols-4 gap-2 font-mono text-[10.5px] tabular-nums">
-              <div className="p-2 rounded-md bg-slate-50 border border-[#E2E8F0]">
-                <div className="text-slate-400">Core</div>
-                <div className="text-slate-800 font-semibold">M4F 64MHz</div>
-              </div>
-              <div className="p-2 rounded-md bg-slate-50 border border-[#E2E8F0]">
-                <div className="text-slate-400">Flash</div>
-                <div className="text-slate-800 font-semibold">1024 KB</div>
-              </div>
-              <div className="p-2 rounded-md bg-slate-50 border border-[#E2E8F0]">
-                <div className="text-slate-400">SRAM</div>
-                <div className="text-slate-800 font-semibold">256 KB</div>
-              </div>
-              <div className="p-2 rounded-md bg-slate-50 border border-[#E2E8F0]">
-                <div className="text-slate-400">SAADC Pins</div>
-                <div className="text-slate-800 font-semibold">0.02/29/31</div>
-              </div>
-            </div>
-            <div className="text-[11px] text-slate-500 leading-relaxed">
-              Shared base addrs: <span className="font-mono text-slate-700">i2c0/spi0</span> (0x40003000) and <span className="font-mono text-slate-700">i2c1/spi1</span> (0x40004000).
-            </div>
-          </div>
-
-          {/* Grid, Routing & Build Preferences (moved from left toolbar) */}
-          <div className="space-y-2 pb-4 border-b border-[#E2E8F0]">
-            <div className="font-semibold text-[#0F172A]">Grid &amp; Routing Options</div>
-            {onChangeBoardTarget && (
-              <label className="flex items-center justify-between gap-3">
-                <span className="text-slate-700">Zephyr Board Target (HWMv2)</span>
-                <select
-                  value={boardTarget}
-                  onChange={(e) =>
-                    onChangeBoardTarget(e.target.value as 'nrf52840dk/nrf52840' | 'nice_nano@2.0.0/nrf52840')
-                  }
-                  className="h-[28px] px-2 rounded-md border border-[#E2E8F0] bg-white font-mono text-[11px] focus:outline-none focus:border-[#0070C5]"
-                >
-                  <option value="nrf52840dk/nrf52840">nrf52840dk/nrf52840</option>
-                  <option value="nice_nano@2.0.0/nrf52840">nice_nano@2.0.0/nrf52840</option>
-                </select>
-              </label>
-            )}
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-slate-700">Show 16px orthogonal dot grid</span>
-              <input type="checkbox" checked={showGrid} onChange={onToggleGrid} className="rounded border-slate-300 accent-[#0070C5]" />
-            </label>
-            <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-slate-700">Snap blocks to 16px grid</span>
-              <input type="checkbox" checked={snapToGrid} onChange={onToggleSnap} className="rounded border-slate-300 accent-[#0070C5]" />
-            </label>
-            <div className="text-[11px] text-slate-500 pt-0.5">
-              Orthogonal Manhattan routing with live overlap checking and crossing jump markers.
-            </div>
-          </div>
-
-          {/* Host Zephyr Toolchain Probe */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-[#0F172A]">Host Zephyr Toolchain Probe</span>
-              <button
-                onClick={onRefreshToolchain}
-                className="text-[11px] text-[#0070C5] hover:underline flex items-center gap-1"
-              >
-                <RefreshCw className="w-3 h-3" />
-                <span>Re-check</span>
-              </button>
-            </div>
-
-            {toolchain ? (
-              <div className="rounded-lg border border-[#E2E8F0] bg-[#FCFDFF] p-2.5 space-y-1 font-mono text-[10.5px]">
-                {toolchain.tools.map((t) => (
-                  <div key={t.name} className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-1.5 text-slate-700">
+                {/* Host J-Link CLI availability */}
+                <div className="rounded-lg border border-[#E2E8F0] bg-[#FCFDFF] p-2.5 font-mono text-[10.5px] flex flex-wrap items-center gap-x-4 gap-y-1">
+                  {(jlinkStatus?.tools ?? [
+                    { name: 'JLinkExe', found: false },
+                    { name: 'nrfjprog', found: false },
+                  ]).map((t) => (
+                    <span key={t.name} className="flex items-center gap-1 text-slate-700">
                       {t.found ? (
                         <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
                       ) : (
                         <XCircle className="w-3 h-3 text-amber-500 shrink-0" />
                       )}
-                      {t.name}
+                      <span>{t.name}</span>
+                      <span className="text-slate-400">{t.found ? '(found)' : '(missing)'}</span>
                     </span>
-                    <span className="text-slate-500 truncate max-w-[230px]">
-                      {t.found ? t.version || t.path : t.required ? 'missing (required)' : 'optional'}
-                    </span>
-                  </div>
-                ))}
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200">
-                  <span className="flex items-center gap-1.5 text-slate-700">
-                    {toolchain.zephyrBase ? (
-                      <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
-                    ) : (
-                      <XCircle className="w-3 h-3 text-amber-500 shrink-0" />
-                    )}
-                    ZEPHYR_BASE
-                  </span>
-                  <span className="text-slate-500 truncate max-w-[230px]">
-                    {toolchain.zephyrBase ?? 'not set'}
-                  </span>
+                  ))}
                 </div>
+
+                {/* J-Link Config Fields */}
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 font-medium">Flash Runner</span>
+                    <select
+                      value={cfg.runner}
+                      onChange={(e) => void handlePatch({ runner: e.target.value as JlinkSettings['runner'] })}
+                      className="w-full h-[30px] px-2 rounded-md border border-[#E2E8F0] bg-white text-[11.5px] focus:outline-none focus:border-[#0070C5]"
+                    >
+                      <option value="auto">Auto (JLinkExe → nrfjprog)</option>
+                      <option value="jlink">SEGGER JLinkExe</option>
+                      <option value="nrfjprog">Nordic nrfjprog</option>
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 font-medium">Target Device</span>
+                    <input
+                      value={cfg.device}
+                      onChange={(e) => void handlePatch({ device: e.target.value.replace(/[^a-zA-Z0-9_-]/g, '') })}
+                      className="w-full h-[30px] px-2 rounded-md border border-[#E2E8F0] font-mono text-[11.5px] focus:outline-none focus:border-[#0070C5]"
+                    />
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 font-medium">SWD Clock Speed (kHz)</span>
+                    <select
+                      value={cfg.speedKhz}
+                      onChange={(e) => void handlePatch({ speedKhz: Number(e.target.value) })}
+                      className="w-full h-[30px] px-2 rounded-md border border-[#E2E8F0] bg-white font-mono text-[11.5px] focus:outline-none focus:border-[#0070C5]"
+                    >
+                      <option value={1000}>1000 kHz (1 MHz)</option>
+                      <option value={2000}>2000 kHz (2 MHz)</option>
+                      <option value={4000}>4000 kHz (4 MHz · Default)</option>
+                      <option value={8000}>8000 kHz (8 MHz)</option>
+                      <option value={12000}>12000 kHz (12 MHz)</option>
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-500 font-medium">Probe Serial (optional)</span>
+                    <input
+                      value={cfg.serialNumber}
+                      placeholder="Auto-detect"
+                      onChange={(e) => void handlePatch({ serialNumber: e.target.value.replace(/\D/g, '').slice(0, 16) })}
+                      className="w-full h-[30px] px-2 rounded-md border border-[#E2E8F0] font-mono text-[11.5px] focus:outline-none focus:border-[#0070C5]"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-5 pt-0.5 text-[11.5px] text-slate-700">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={cfg.verifyAfterFlash}
+                      onChange={(e) => void handlePatch({ verifyAfterFlash: e.target.checked })}
+                      className="rounded border-slate-300 accent-[#0070C5]"
+                    />
+                    <span>Verify after flash</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={cfg.resetAfterFlash}
+                      onChange={(e) => void handlePatch({ resetAfterFlash: e.target.checked })}
+                      className="rounded border-slate-300 accent-[#0070C5]"
+                    />
+                    <span>Reset &amp; run after flash</span>
+                  </label>
+                </div>
+
+                {/* Real Detect & Target Read Buttons */}
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleDetect()}
+                    disabled={isDetecting}
+                    className="h-[32px] px-3 rounded-md border border-[#0070C5] bg-[#0070C5]/[0.06] hover:bg-[#0070C5]/[0.12] text-[#0070C5] font-medium flex items-center justify-center gap-1.5 disabled:opacity-60"
+                  >
+                    {isDetecting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
+                    <span>{isDetecting ? 'Scanning USB…' : 'Detect J-Link'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleReadTarget()}
+                    disabled={isReadingTarget}
+                    className="h-[32px] px-3 rounded-md bg-[#9454DB] hover:bg-[#7929D2] text-white font-medium flex items-center justify-center gap-1.5 disabled:opacity-60"
+                  >
+                    {isReadingTarget ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[#7DD2F7]" />
+                    )}
+                    <span>{isReadingTarget ? 'Reading SWD…' : 'Read nRF52840 Target'}</span>
+                  </button>
+                </div>
+
+                {/* Detect Result Readout */}
+                {detectResult && (
+                  <div
+                    className={`rounded-lg border p-2.5 space-y-1.5 text-[11px] ${
+                      detectResult.ok
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                        : 'border-amber-200 bg-amber-50/70 text-amber-900'
+                    }`}
+                  >
+                    <div className="font-medium flex items-center gap-1.5">
+                      {detectResult.ok ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      )}
+                      <span>{detectResult.message}</span>
+                    </div>
+                    {detectResult.probes.length > 0 && (
+                      <div className="space-y-1 pt-1">
+                        {detectResult.probes.map((p) => (
+                          <button
+                            key={p.serialNumber}
+                            type="button"
+                            onClick={() => void handlePatch({ serialNumber: p.serialNumber })}
+                            className={`w-full px-2 py-1 rounded border text-left font-mono text-[10.5px] flex items-center justify-between ${
+                              cfg.serialNumber === p.serialNumber
+                                ? 'border-[#0070C5] bg-white text-[#0070C5]'
+                                : 'border-emerald-300 bg-white/80 text-slate-800 hover:bg-white'
+                            }`}
+                          >
+                            <span>{p.productName} ({p.connection})</span>
+                            <span>SN: {p.serialNumber}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Target Read Result Readout */}
+                {targetResult && (
+                  <div
+                    className={`rounded-lg border p-2.5 space-y-1.5 text-[11px] ${
+                      targetResult.isNrf52840
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                        : 'border-rose-200 bg-rose-50/70 text-rose-900'
+                    }`}
+                  >
+                    <div className="font-medium flex items-center gap-1.5">
+                      {targetResult.isNrf52840 ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      ) : (
+                        <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                      )}
+                      <span>{targetResult.message}</span>
+                    </div>
+                    {targetResult.connected && (
+                      <div className="grid grid-cols-3 gap-2 pt-1 font-mono text-[10px]">
+                        <div className="bg-white/80 border border-slate-200 rounded px-2 py-1">
+                          <div className="text-slate-400">FICR PART</div>
+                          <div className="font-semibold text-slate-800">{targetResult.partCode ?? '—'}</div>
+                        </div>
+                        <div className="bg-white/80 border border-slate-200 rounded px-2 py-1">
+                          <div className="text-slate-400">VTref</div>
+                          <div className="font-semibold text-slate-800">
+                            {targetResult.vtrefVolts !== null ? `${targetResult.vtrefVolts.toFixed(2)} V` : '—'}
+                          </div>
+                        </div>
+                        <div className="bg-white/80 border border-slate-200 rounded px-2 py-1">
+                          <div className="text-slate-400">FLASH / RAM</div>
+                          <div className="font-semibold text-slate-800">
+                            {targetResult.flashKb ?? '—'}K / {targetResult.ramKb ?? '—'}K
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-            ) : (
-              <div className="text-[11px] text-slate-400">Inspecting host toolchain…</div>
             )}
 
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <a
-                href="/api/scripts/setup-zephyr.sh"
-                className="h-[30px] px-2.5 rounded-md border border-[#E2E8F0] hover:bg-slate-50 text-[11px] font-mono text-slate-800 flex items-center justify-center gap-1.5"
-              >
-                <Download className="w-3 h-3" />
-                <span>Linux setup.sh</span>
-              </a>
-              <a
-                href="/api/scripts/setup-zephyr.ps1"
-                className="h-[30px] px-2.5 rounded-md border border-[#E2E8F0] hover:bg-slate-50 text-[11px] font-mono text-slate-800 flex items-center justify-center gap-1.5"
-              >
-                <Download className="w-3 h-3" />
-                <span>Windows setup.ps1</span>
-              </a>
-            </div>
-          </div>
+            {/* Section 2: nRF52840 ProMicro Hardware Resources */}
+            {activeSection === 'hardware' && (
+              <div className="space-y-3">
+                <div className="flex items-center gap-2 pb-2 border-b border-[#E2E8F0]">
+                  <Cpu className="w-4 h-4 text-[#0070C5]" />
+                  <div>
+                    <div className="font-semibold text-[13px] text-[#0F172A] leading-tight">
+                      nRF52840 ProMicro Resources
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Hardware budget and shared peripheral base address reference.
+                    </div>
+                  </div>
+                </div>
 
-          <div className="flex justify-end pt-1">
-            <button onClick={onClose} className="h-[30px] px-3.5 rounded-md bg-[#0070C5] hover:bg-[#005EA6] text-white text-[12px] font-medium">
-              Done
-            </button>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono text-[11px] tabular-nums">
+                  <div className="p-3 rounded-lg bg-slate-50 border border-[#E2E8F0]">
+                    <div className="text-[10px] text-slate-400 uppercase tracking-wide">Core</div>
+                    <div className="text-slate-800 font-semibold mt-0.5">M4F 64MHz</div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-50 border border-[#E2E8F0]">
+                    <div className="text-[10px] text-slate-400 uppercase tracking-wide">Flash</div>
+                    <div className="text-slate-800 font-semibold mt-0.5">1024 KB</div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-50 border border-[#E2E8F0]">
+                    <div className="text-[10px] text-slate-400 uppercase tracking-wide">SRAM</div>
+                    <div className="text-slate-800 font-semibold mt-0.5">256 KB</div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-50 border border-[#E2E8F0]">
+                    <div className="text-[10px] text-slate-400 uppercase tracking-wide">SAADC Pins</div>
+                    <div className="text-slate-800 font-semibold mt-0.5">0.02/29/31</div>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-[#E2E8F0] bg-[#FCFDFF] p-3 space-y-2 text-[11.5px] text-slate-600 leading-relaxed">
+                  <div>
+                    <span className="font-semibold text-slate-800">Shared peripheral base addresses:</span>{' '}
+                    <span className="font-mono text-slate-700">i2c0/spi0</span> (0x40003000) and{' '}
+                    <span className="font-mono text-slate-700">i2c1/spi1</span> (0x40004000) cannot be used simultaneously with the same base address.
+                  </div>
+                  <div>
+                    <span className="font-semibold text-slate-800">Dedicated NFC pads:</span>{' '}
+                    <span className="font-mono text-slate-700">P0.09</span> and <span className="font-mono text-slate-700">P0.10</span> default to NFC-A; assigning GPIO emits <span className="font-mono text-slate-700">nfct-pins-as-gpios</span> in UICR automatically.
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Section 3: External Project Workspace */}
+            {activeSection === 'workspace' && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#E2E8F0]">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FolderOpen className="w-4 h-4 text-[#0070C5] shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[13px] text-[#0F172A] leading-tight flex items-center gap-2">
+                        <span className="truncate">Project Workspace</span>
+                        {workspaceStatus?.outsideAppDir ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5 shrink-0 font-normal">
+                            <CheckCircle2 className="w-2.5 h-2.5" />
+                            Outside App
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-mono text-rose-700 bg-rose-50 border border-rose-200 rounded px-1.5 py-0.5 shrink-0 font-normal">
+                            <XCircle className="w-2.5 h-2.5" />
+                            Verify Path
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        External directory storing project files, generated code, and builds.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onRefreshWorkspace}
+                    className="text-[11px] text-[#0070C5] hover:underline flex items-center gap-1 shrink-0"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Verify</span>
+                  </button>
+                </div>
+
+                <div className="space-y-1">
+                  <span className="text-[11px] text-slate-500 font-medium">
+                    Root Folder (stores <span className="font-mono">project.json</span>, <span className="font-mono">main.cysch</span>, generated code, and <span className="font-mono">build/</span>)
+                  </span>
+                  <input
+                    value={currentWorkspaceInput}
+                    onChange={(e) => {
+                      setWorkspaceDraft(e.target.value);
+                      setWorkspaceError(null);
+                      setWorkspaceMsg(null);
+                    }}
+                    placeholder={workspaceStatus?.defaultRoot ?? ''}
+                    className="w-full h-[32px] px-2.5 rounded-md border border-[#E2E8F0] font-mono text-[11px] focus:outline-none focus:border-[#0070C5]"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isSavingWorkspace}
+                    onClick={async () => {
+                      setIsSavingWorkspace(true);
+                      setWorkspaceError(null);
+                      setWorkspaceMsg(null);
+                      const res = await onSaveWorkspaceRoot(currentWorkspaceInput);
+                      setIsSavingWorkspace(false);
+                      if (res.ok) {
+                        setWorkspaceDraft(null);
+                        setWorkspaceMsg('Workspace verified & saved outside app folder.');
+                      } else {
+                        setWorkspaceError(res.error ?? 'Invalid workspace directory.');
+                      }
+                    }}
+                    className="h-[30px] px-3 rounded-md bg-[#0070C5] hover:bg-[#005EA6] text-white text-[11.5px] font-medium disabled:opacity-60"
+                  >
+                    {isSavingWorkspace ? 'Saving…' : 'Save & Verify Path'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingWorkspace || !workspaceStatus?.defaultRoot}
+                    onClick={async () => {
+                      if (!workspaceStatus?.defaultRoot) return;
+                      setIsSavingWorkspace(true);
+                      setWorkspaceError(null);
+                      setWorkspaceMsg(null);
+                      const res = await onSaveWorkspaceRoot(workspaceStatus.defaultRoot);
+                      setIsSavingWorkspace(false);
+                      if (res.ok) {
+                        setWorkspaceDraft(null);
+                        setWorkspaceMsg('Reset to default user profile workspace.');
+                      } else {
+                        setWorkspaceError(res.error ?? 'Could not reset workspace.');
+                      }
+                    }}
+                    className="h-[30px] px-3 rounded-md border border-[#E2E8F0] bg-white hover:bg-slate-50 text-slate-700 text-[11.5px] font-medium"
+                  >
+                    Use Default
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSyncingWorkspace}
+                    onClick={async () => {
+                      setIsSyncingWorkspace(true);
+                      setWorkspaceError(null);
+                      setWorkspaceMsg(null);
+                      try {
+                        await onSyncAllWorkspace();
+                        setWorkspaceMsg('All projects synced to external workspace.');
+                      } finally {
+                        setIsSyncingWorkspace(false);
+                      }
+                    }}
+                    className="h-[30px] px-3 rounded-md border border-[#66A9DC] bg-[#0070C5]/[0.06] hover:bg-[#0070C5]/[0.12] text-[#0070C5] text-[11.5px] font-medium flex items-center gap-1 disabled:opacity-60"
+                  >
+                    {isSyncingWorkspace && <RefreshCw className="w-3 h-3 animate-spin" />}
+                    <span>Sync All Projects</span>
+                  </button>
+                </div>
+
+                {workspaceError && (
+                  <div className="rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-800 flex items-start gap-1.5">
+                    <XCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-600" />
+                    <span>{workspaceError}</span>
+                  </div>
+                )}
+                {workspaceMsg && (
+                  <div className="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800 flex items-start gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-600" />
+                    <span>{workspaceMsg}</span>
+                  </div>
+                )}
+
+                {workspaceStatus && (
+                  <div className="rounded-lg border border-[#E2E8F0] bg-[#FCFDFF] p-3 font-mono text-[10.5px] text-slate-600 space-y-1.5">
+                    <div className="truncate">
+                      <span className="text-slate-400">App Dir:   </span>
+                      <span className="text-slate-700">{workspaceStatus.appRoot}</span>
+                    </div>
+                    <div className="truncate">
+                      <span className="text-slate-400">Workspace: </span>
+                      <span className="text-[#0070C5] font-medium">{workspaceStatus.root}</span>
+                    </div>
+                    <div className="flex items-center justify-between pt-1 border-t border-slate-200/80 text-slate-500">
+                      <span>
+                        Folders: {workspaceStatus.projects.length} · Writable: {workspaceStatus.writable ? 'Yes' : 'No'}
+                      </span>
+                      {workspaceStatus.legacyInsideAppExists && (
+                        <span className="text-amber-600">Legacy app/workspace exists</span>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Section 4: Host Zephyr Toolchain Probe */}
+            {activeSection === 'toolchain' && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between pb-2 border-b border-[#E2E8F0]">
+                  <div className="flex items-center gap-2">
+                    <Terminal className="w-4 h-4 text-[#0070C5]" />
+                    <div>
+                      <div className="font-semibold text-[13px] text-[#0F172A] leading-tight">
+                        Host Zephyr Toolchain Probe
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Verify west, CMake, Ninja, SDK paths, or download setup scripts.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onRefreshToolchain}
+                    className="text-[11px] text-[#0070C5] hover:underline flex items-center gap-1 shrink-0"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Re-check</span>
+                  </button>
+                </div>
+
+                {toolchain ? (
+                  <div className="rounded-lg border border-[#E2E8F0] bg-[#FCFDFF] p-3 space-y-1.5 font-mono text-[10.5px]">
+                    {toolchain.tools.map((t) => (
+                      <div key={t.name} className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 text-slate-700">
+                          {t.found ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          ) : (
+                            <XCircle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          )}
+                          {t.name}
+                        </span>
+                        <span className="text-slate-500 truncate max-w-[260px]">
+                          {t.found ? t.version || t.path : t.required ? 'missing (required)' : 'optional'}
+                        </span>
+                      </div>
+                    ))}
+                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200">
+                      <span className="flex items-center gap-1.5 text-slate-700">
+                        {toolchain.zephyrBase ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        ) : (
+                          <XCircle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                        )}
+                        ZEPHYR_BASE
+                      </span>
+                      <span className="text-slate-500 truncate max-w-[260px]">
+                        {toolchain.zephyrBase ?? 'not set'}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-slate-400">Inspecting host toolchain…</div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <a
+                    href="/api/scripts/setup-zephyr.sh"
+                    className="h-[32px] px-3 rounded-md border border-[#E2E8F0] hover:bg-slate-50 text-[11px] font-mono text-slate-800 flex items-center justify-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Linux setup.sh</span>
+                  </a>
+                  <a
+                    href="/api/scripts/setup-zephyr.ps1"
+                    className="h-[32px] px-3 rounded-md border border-[#E2E8F0] hover:bg-slate-50 text-[11px] font-mono text-slate-800 flex items-center justify-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Windows setup.ps1</span>
+                  </a>
+                </div>
+              </div>
+            )}
+
+            {/* Section 5: Grid, Routing & Build Target */}
+            {activeSection === 'grid' && (
+              <div className="space-y-3">
+                <div className="flex items-center gap-2 pb-2 border-b border-[#E2E8F0]">
+                  <Grid3x3 className="w-4 h-4 text-[#0070C5]" />
+                  <div>
+                    <div className="font-semibold text-[13px] text-[#0F172A] leading-tight">
+                      Grid &amp; Routing Options
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Canvas grid behavior, snapping, and HWMv2 Zephyr build target.
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  {onChangeBoardTarget && (
+                    <label className="flex items-center justify-between gap-3 p-2.5 rounded-lg border border-[#E2E8F0] bg-[#FCFDFF]">
+                      <div>
+                        <div className="text-slate-800 font-medium">Zephyr Board Target (HWMv2)</div>
+                        <div className="text-[10.5px] text-slate-500">Passed directly to <span className="font-mono">west build -b</span>.</div>
+                      </div>
+                      <select
+                        value={boardTarget}
+                        onChange={(e) =>
+                          onChangeBoardTarget(e.target.value as 'nrf52840dk/nrf52840' | 'nice_nano@2.0.0/nrf52840')
+                        }
+                        className="h-[30px] px-2.5 rounded-md border border-[#E2E8F0] bg-white font-mono text-[11px] focus:outline-none focus:border-[#0070C5]"
+                      >
+                        <option value="nrf52840dk/nrf52840">nrf52840dk/nrf52840</option>
+                        <option value="nice_nano@2.0.0/nrf52840">nice_nano@2.0.0/nrf52840</option>
+                      </select>
+                    </label>
+                  )}
+
+                  <label className="flex items-center justify-between cursor-pointer p-2.5 rounded-lg border border-[#E2E8F0] bg-[#FCFDFF]">
+                    <div>
+                      <div className="text-slate-800 font-medium">Show 16px orthogonal dot grid</div>
+                      <div className="text-[10.5px] text-slate-500">Visual alignment dots across the schematic canvas.</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={showGrid}
+                      onChange={onToggleGrid}
+                      className="rounded border-slate-300 accent-[#0070C5]"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between cursor-pointer p-2.5 rounded-lg border border-[#E2E8F0] bg-[#FCFDFF]">
+                    <div>
+                      <div className="text-slate-800 font-medium">Snap blocks to 16px grid</div>
+                      <div className="text-[10.5px] text-slate-500">Locks dragged components and tracks to exact grid increments.</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={snapToGrid}
+                      onChange={onToggleSnap}
+                      className="rounded border-slate-300 accent-[#0070C5]"
+                    />
+                  </label>
+                </div>
+
+                <div className="text-[11px] text-slate-500 pt-1">
+                  Orthogonal Manhattan routing with live overlap checking and crossing jump markers is always enabled.
+                </div>
+              </div>
+            )}
           </div>
+        </div>
+
+        {/* Fixed footer */}
+        <div className="px-4 py-2.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex justify-end shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-[30px] px-4 rounded-md bg-[#0070C5] hover:bg-[#005EA6] text-white text-[12px] font-medium"
+          >
+            Done
+          </button>
         </div>
       </div>
     </div>
