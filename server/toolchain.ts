@@ -46,48 +46,406 @@ export function cancelActiveBuild(projectId: string): { cancelled: boolean; mess
 export interface EnvConfigFile {
   zephyrBase?: string;
   zephyrSdkDir?: string;
+  toolchainBundleDir?: string;
   westPath?: string;
   cmakePath?: string;
   ninjaPath?: string;
   dtcPath?: string;
   pythonPath?: string;
   gccPath?: string;
+  gitPath?: string;
+  gperfPath?: string;
+  nrfutilPath?: string;
+  jlinkPath?: string;
+  nrfjprogPath?: string;
+  vscodeExtensionInstalled?: boolean;
+  source?: string;
+  checkedAt?: string;
 }
 
 export function getEnvConfigPath(): string {
   return path.join(os.homedir(), '.zephyr-creator-studio', 'env.json');
 }
 
-function loadEnvConfig(): EnvConfigFile {
-  const cfgPath = getEnvConfigPath();
-  try {
-    if (fs.existsSync(cfgPath)) {
-      const raw = fs.readFileSync(cfgPath, 'utf-8');
-      return JSON.parse(raw) as EnvConfigFile;
+function stripJsonc(text: string): string {
+  const noBom = text.replace(/^\uFEFF/, '');
+  let out = '';
+  let inStr = false;
+  for (let i = 0; i < noBom.length; i++) {
+    const ch = noBom[i];
+    if (inStr) {
+      out += ch;
+      if (ch === '\\' && i + 1 < noBom.length) {
+        out += noBom[++i];
+      } else if (ch === '"') {
+        inStr = false;
+      }
+    } else if (ch === '"') {
+      inStr = true;
+      out += ch;
+    } else if (ch === '/' && noBom[i + 1] === '/') {
+      while (i < noBom.length && noBom[i] !== '\n') i++;
+      out += '\n';
+    } else if (ch === '/' && noBom[i + 1] === '*') {
+      i += 2;
+      while (i + 1 < noBom.length && !(noBom[i] === '*' && noBom[i + 1] === '/')) i++;
+      i++;
+    } else {
+      out += ch;
     }
+  }
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
+function loadJsonFileSafe<T>(filePath: string): T | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf-8');
+    return JSON.parse(stripJsonc(raw)) as T;
   } catch (err) {
-    log('WARN', 'toolchain', 'Failed to parse env.json config', {
-      path: cfgPath,
+    log('WARN', 'toolchain', 'Failed to parse JSON config file', {
+      path: filePath,
       error: err instanceof Error ? err.message : String(err),
     });
+    return null;
   }
-  return {};
+}
+
+function loadEnvConfig(): EnvConfigFile {
+  return loadJsonFileSafe<EnvConfigFile>(getEnvConfigPath()) ?? {};
+}
+
+function expandHome(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  let p = raw.trim();
+  if (!p || p.toUpperCase() === 'PATH') return '';
+  p = p.replace(/\$\{env:HOME\}|\$\{userHome\}/g, os.homedir());
+  if (p === '~') return os.homedir();
+  if (p.startsWith('~/') || p.startsWith('~\\')) {
+    return path.join(os.homedir(), p.slice(2));
+  }
+  return p;
+}
+
+function resolveZephyrBaseDir(raw?: string | null): string | null {
+  const dir = expandHome(raw);
+  if (!dir) return null;
+  try {
+    if (fs.existsSync(path.join(dir, 'CMakeLists.txt'))) {
+      return dir;
+    }
+    const nested = path.join(dir, 'zephyr');
+    if (fs.existsSync(path.join(nested, 'CMakeLists.txt'))) {
+      return nested;
+    }
+  } catch {
+    // ignore unreadable path
+  }
+  return null;
+}
+
+function getVsCodeSettingsPaths(): string[] {
+  const home = os.homedir();
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA ?? path.join(home, 'AppData', 'Roaming');
+    return [
+      path.join(process.cwd(), '.vscode', 'settings.json'),
+      path.join(appData, 'Code', 'User', 'settings.json'),
+      path.join(appData, 'Code - Insiders', 'User', 'settings.json'),
+      path.join(appData, 'VSCodium', 'User', 'settings.json'),
+    ];
+  }
+  if (process.platform === 'darwin') {
+    return [
+      path.join(process.cwd(), '.vscode', 'settings.json'),
+      path.join(home, 'Library', 'Application Support', 'Code', 'User', 'settings.json'),
+      path.join(home, 'Library', 'Application Support', 'Code - Insiders', 'User', 'settings.json'),
+      path.join(home, 'Library', 'Application Support', 'VSCodium', 'User', 'settings.json'),
+    ];
+  }
+  return [
+    path.join(process.cwd(), '.vscode', 'settings.json'),
+    path.join(home, '.config', 'Code', 'User', 'settings.json'),
+    path.join(home, '.config', 'Code - Insiders', 'User', 'settings.json'),
+    path.join(home, '.config', 'VSCodium', 'User', 'settings.json'),
+    path.join(home, '.vscode-server', 'data', 'Machine', 'settings.json'),
+  ];
+}
+
+function getDefaultNcsRoots(extraRoots: string[]): string[] {
+  const isWin = process.platform === 'win32';
+  const home = os.homedir();
+  const base = isWin
+    ? ['C:\\ncs', path.join(home, 'ncs')]
+    : process.platform === 'darwin'
+    ? ['/opt/nordic/ncs', path.join(home, 'ncs'), '/opt/ncs']
+    : [path.join(home, 'ncs'), '/opt/nordic/ncs', '/opt/ncs', '/usr/local/ncs'];
+
+  const all = [...extraRoots.map(expandHome).filter(Boolean), ...base];
+  if (isWin) {
+    // Probe common secondary Windows drives (D:..Z:) where NCS may be installed
+    for (const letter of 'DEFGHIJKLMNOPQRSTUVWXYZ') {
+      const cand = `${letter}:\\ncs`;
+      try {
+        if (fs.existsSync(cand)) all.push(cand);
+      } catch {
+        // ignore unmounted drive
+      }
+    }
+  }
+  return Array.from(new Set(all));
+}
+
+function listOrderedBundleDirs(tcRoot: string): string[] {
+  const ordered: string[] = [];
+  const manifestPath = path.join(tcRoot, 'toolchains.json');
+  if (fs.existsSync(manifestPath)) {
+    const raw = loadJsonFileSafe<unknown>(manifestPath);
+    const registries = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? [raw] : [];
+    const defaults: string[] = [];
+    const others: string[] = [];
+    for (const reg of registries) {
+      if (!reg || typeof reg !== 'object') continue;
+      const r = reg as {
+        default_toolchain?: { ncs_version?: string };
+        toolchains?: Array<{ identifier?: { bundle_id?: string }; ncs_versions?: string[] }>;
+      };
+      const defVer = r.default_toolchain?.ncs_version;
+      for (const tc of r.toolchains ?? []) {
+        const bid = tc?.identifier?.bundle_id;
+        if (!bid) continue;
+        const full = path.join(tcRoot, bid);
+        if (fs.existsSync(full)) {
+          if (defVer && Array.isArray(tc.ncs_versions) && tc.ncs_versions.includes(defVer)) {
+            defaults.push(full);
+          } else {
+            others.push(full);
+          }
+        }
+      }
+    }
+    ordered.push(...defaults, ...others);
+  }
+  try {
+    for (const entry of fs.readdirSync(tcRoot, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        ordered.push(path.join(tcRoot, entry.name));
+      }
+    }
+  } catch {
+    // ignore unreadable dir
+  }
+  return Array.from(new Set(ordered));
+}
+
+function getBundleBinSubdirs(isWin: boolean): string[] {
+  return isWin
+    ? ['opt\\bin\\Scripts', 'opt\\bin', 'git\\cmd', 'git\\bin', 'mingw64\\bin', 'usr\\local\\bin', 'usr\\bin', 'cmake\\bin', 'ninja\\bin', 'python']
+    : ['usr/local/bin', 'opt/bin', 'opt/bin/Scripts', 'usr/bin', 'bin'];
+}
+
+function compareSemverDesc(a: string, b: string): number {
+  const pa = a.replace(/^v/, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pb[i] ?? 0) - (pa[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return b.localeCompare(a);
+}
+
+interface DiscoveredCandidates {
+  west: string[];
+  cmake: string[];
+  ninja: string[];
+  dtc: string[];
+  python: string[];
+  gcc: string[];
+  git: string[];
+  zephyrBases: string[];
+  sdkDirs: string[];
+  bundleDirs: string[];
+}
+
+function discoverNcsAndVsCodeCandidates(cfg: EnvConfigFile): DiscoveredCandidates {
+  const isWin = process.platform === 'win32';
+  const exe = (n: string) => (isWin ? `${n}.exe` : n);
+  const out: DiscoveredCandidates = {
+    west: [],
+    cmake: [],
+    ninja: [],
+    dtc: [],
+    python: [],
+    gcc: [],
+    git: [],
+    zephyrBases: [],
+    sdkDirs: [],
+    bundleDirs: [],
+  };
+
+  const vsExtraRoots: string[] = [];
+  for (const sf of getVsCodeSettingsPaths()) {
+    const settings = loadJsonFileSafe<Record<string, unknown>>(sf);
+    if (!settings) continue;
+    for (const key of ['nrf-connect.topdir', 'nrf-connect.toolchain.path', 'nrf-connect.sdkManager.home']) {
+      const val = settings[key];
+      if (typeof val === 'string') {
+        const expanded = expandHome(val);
+        if (expanded) vsExtraRoots.push(expanded);
+      }
+    }
+  }
+
+  const pushBundle = (tc: string) => {
+    if (!tc || !fs.existsSync(tc)) return;
+    out.bundleDirs.push(tc);
+    for (const sd of getBundleBinSubdirs(isWin)) {
+      const dir = path.join(tc, sd);
+      if (!fs.existsSync(dir)) continue;
+      out.west.push(path.join(dir, exe('west')));
+      out.cmake.push(path.join(dir, exe('cmake')));
+      out.ninja.push(path.join(dir, exe('ninja')));
+      out.dtc.push(path.join(dir, exe('dtc')));
+      out.python.push(path.join(dir, exe(isWin ? 'python' : 'python3')));
+      if (!isWin) out.python.push(path.join(dir, 'python'));
+      out.git.push(path.join(dir, exe('git')));
+    }
+    const sdkCandidates = [path.join(tc, 'opt', 'zephyr-sdk'), path.join(tc, 'zephyr-sdk')];
+    for (const parent of [path.join(tc, 'opt'), tc]) {
+      try {
+        if (fs.existsSync(parent)) {
+          for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
+            if (entry.isDirectory() && entry.name.startsWith('zephyr-sdk-')) {
+              sdkCandidates.push(path.join(parent, entry.name));
+            }
+          }
+        }
+      } catch {
+        // ignore unreadable dir
+      }
+    }
+    for (const sdk of sdkCandidates) {
+      const gcc = path.join(sdk, 'arm-zephyr-eabi', 'bin', exe('arm-zephyr-eabi-gcc'));
+      if (fs.existsSync(gcc)) {
+        out.sdkDirs.push(sdk);
+        out.gcc.push(gcc);
+      }
+    }
+    const directGcc = path.join(tc, 'arm-zephyr-eabi', 'bin', exe('arm-zephyr-eabi-gcc'));
+    if (fs.existsSync(directGcc)) out.gcc.push(directGcc);
+  };
+
+  if (cfg.toolchainBundleDir) pushBundle(expandHome(cfg.toolchainBundleDir));
+
+  const ncsRoots = getDefaultNcsRoots(vsExtraRoots);
+  for (const root of ncsRoots) {
+    if (!fs.existsSync(root)) continue;
+
+    // Direct ZEPHYR_BASE or NCS topdir (e.g. ~/ncs/v2.7.0)
+    const zb = resolveZephyrBaseDir(root);
+    if (zb) out.zephyrBases.push(zb);
+
+    // Direct bundle dir (e.g. nrf-connect.toolchain.path)
+    if (fs.existsSync(path.join(root, 'opt')) || fs.existsSync(path.join(root, 'usr', 'local', 'bin'))) {
+      pushBundle(root);
+    }
+
+    // toolchains/ subdir with toolchains.json
+    const tcRoot = fs.existsSync(path.join(root, 'toolchains')) ? path.join(root, 'toolchains') : root;
+    if (tcRoot !== root || path.basename(root) === 'toolchains') {
+      for (const b of listOrderedBundleDirs(tcRoot)) {
+        pushBundle(b);
+      }
+    }
+
+    // Versioned SDK folders (v3.x / v2.x sorted newest first)
+    try {
+      const versioned = fs
+        .readdirSync(root, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && /^v\d+/.test(e.name))
+        .map((e) => e.name)
+        .sort(compareSemverDesc);
+      for (const name of versioned) {
+        const vzb = resolveZephyrBaseDir(path.join(root, name));
+        if (vzb) out.zephyrBases.push(vzb);
+      }
+    } catch {
+      // ignore unreadable dir
+    }
+  }
+
+  // Standalone Zephyr workspace & SDKs
+  const standaloneWs = path.join(os.homedir(), 'zephyrproject', 'zephyr');
+  const wsZb = resolveZephyrBaseDir(standaloneWs);
+  if (wsZb) out.zephyrBases.push(wsZb);
+
+  const sdkParents = isWin ? [os.homedir(), 'C:\\', 'C:\\Program Files'] : [os.homedir(), '/opt', '/usr/local'];
+  for (const parent of sdkParents) {
+    try {
+      if (!fs.existsSync(parent)) continue;
+      for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
+        if (entry.isDirectory() && entry.name.startsWith('zephyr-sdk-')) {
+          const sdk = path.join(parent, entry.name);
+          const gcc = path.join(sdk, 'arm-zephyr-eabi', 'bin', exe('arm-zephyr-eabi-gcc'));
+          if (fs.existsSync(gcc)) {
+            out.sdkDirs.push(sdk);
+            out.gcc.push(gcc);
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // venv / ~/.local/bin west
+  out.west.push(
+    isWin
+      ? path.join(os.homedir(), 'zephyrproject', '.venv', 'Scripts', 'west.exe')
+      : path.join(os.homedir(), 'zephyrproject', '.venv', 'bin', 'west')
+  );
+  if (!isWin) {
+    out.west.push(path.join(os.homedir(), '.local', 'bin', 'west'));
+  }
+
+  // Deduplicate keeping priority order
+  return {
+    west: Array.from(new Set(out.west)),
+    cmake: Array.from(new Set(out.cmake)),
+    ninja: Array.from(new Set(out.ninja)),
+    dtc: Array.from(new Set(out.dtc)),
+    python: Array.from(new Set(out.python)),
+    gcc: Array.from(new Set(out.gcc)),
+    git: Array.from(new Set(out.git)),
+    zephyrBases: Array.from(new Set(out.zephyrBases)),
+    sdkDirs: Array.from(new Set(out.sdkDirs)),
+    bundleDirs: Array.from(new Set(out.bundleDirs)),
+  };
 }
 
 async function probeBinary(
   name: string,
   candidates: string[],
   versionArgs: string[],
-  required: boolean
+  required: boolean,
+  requirePython3 = false
 ): Promise<ToolchainToolStatus> {
-  for (const bin of candidates) {
-    if (!bin) continue;
+  const seen = new Set<string>();
+  for (const raw of candidates) {
+    const bin = raw.trim();
+    if (!bin || seen.has(bin)) continue;
+    seen.add(bin);
+    // Reject Microsoft Store zero-byte Python stub on Windows
+    if (requirePython3 && /\\Microsoft\\WindowsApps\\python/i.test(bin)) continue;
+    // If candidate is an absolute path, skip straight if missing (avoids spawning ENOENT)
+    if (path.isAbsolute(bin) && !fs.existsSync(bin)) continue;
     try {
       const { stdout, stderr } = await execFileAsync(bin, versionArgs, {
         timeout: 2500,
         windowsHide: true,
       });
-      const text = (stdout || stderr || '').trim().split('\n')[0]?.slice(0, 80) ?? '';
+      const text = (stdout || stderr || '').trim().split(/\r?\n/)[0]?.slice(0, 80) ?? '';
+      if (requirePython3 && !/Python 3/i.test(text)) continue;
       return { name, found: true, path: bin, version: text, required };
     } catch {
       // Try next candidate
@@ -99,67 +457,66 @@ async function probeBinary(
 export async function inspectToolchain(): Promise<ToolchainStatusResponse> {
   const cfg = loadEnvConfig();
   const isWin = process.platform === 'win32';
-  const zephyrBase = process.env.ZEPHYR_BASE ?? cfg.zephyrBase ?? null;
-  const zephyrSdkDir = process.env.ZEPHYR_SDK_INSTALL_DIR ?? cfg.zephyrSdkDir ?? null;
+  const discovered = discoverNcsAndVsCodeCandidates(cfg);
+
+  const zephyrBase =
+    resolveZephyrBaseDir(process.env.ZEPHYR_BASE) ??
+    resolveZephyrBaseDir(cfg.zephyrBase) ??
+    discovered.zephyrBases[0] ??
+    null;
+
+  const envSdk = expandHome(process.env.ZEPHYR_SDK_INSTALL_DIR);
+  const cfgSdk = expandHome(cfg.zephyrSdkDir);
+  const zephyrSdkDir =
+    (envSdk && fs.existsSync(envSdk) ? envSdk : null) ??
+    (cfgSdk && fs.existsSync(cfgSdk) ? cfgSdk : null) ??
+    discovered.sdkDirs[0] ??
+    null;
 
   const gccSdkCandidate = zephyrSdkDir
     ? path.join(zephyrSdkDir, 'arm-zephyr-eabi', 'bin', isWin ? 'arm-zephyr-eabi-gcc.exe' : 'arm-zephyr-eabi-gcc')
     : '';
 
-  const ncsToolCandidates = (() => {
-    const roots = isWin
-      ? ['C:\\ncs\\toolchains', path.join(os.homedir(), 'ncs', 'toolchains')]
-      : ['/opt/nordic/ncs/toolchains', path.join(os.homedir(), 'ncs', 'toolchains')];
-    const bins: { west: string[]; cmake: string[]; ninja: string[]; dtc: string[]; python: string[]; gcc: string[] } = {
-      west: [],
-      cmake: [],
-      ninja: [],
-      dtc: [],
-      python: [],
-      gcc: [],
-    };
-    for (const r of roots) {
-      if (!fs.existsSync(r)) continue;
-      try {
-        for (const entry of fs.readdirSync(r, { withFileTypes: true })) {
-          if (!entry.isDirectory()) continue;
-          const tc = path.join(r, entry.name);
-          const optBin = isWin ? path.join(tc, 'opt', 'bin') : path.join(tc, 'usr', 'bin');
-          const optScripts = isWin ? path.join(tc, 'opt', 'bin', 'Scripts') : path.join(tc, 'usr', 'local', 'bin');
-          bins.west.push(path.join(optScripts, isWin ? 'west.exe' : 'west'));
-          bins.cmake.push(path.join(optBin, isWin ? 'cmake.exe' : 'cmake'));
-          bins.ninja.push(path.join(optBin, isWin ? 'ninja.exe' : 'ninja'));
-          bins.dtc.push(path.join(optBin, isWin ? 'dtc.exe' : 'dtc'));
-          bins.python.push(path.join(optBin, isWin ? 'python.exe' : 'python3'));
-          bins.gcc.push(path.join(tc, 'opt', 'zephyr-sdk', 'arm-zephyr-eabi', 'bin', isWin ? 'arm-zephyr-eabi-gcc.exe' : 'arm-zephyr-eabi-gcc'));
-        }
-      } catch {
-        // ignore unreadable dir
-      }
-    }
-    return bins;
-  })();
-
   const tools = await Promise.all([
-    probeBinary('west', [cfg.westPath ?? '', ...ncsToolCandidates.west, 'west'], ['--version'], true),
-    probeBinary('cmake', [cfg.cmakePath ?? '', ...ncsToolCandidates.cmake, 'cmake'], ['--version'], true),
-    probeBinary('ninja', [cfg.ninjaPath ?? '', ...ncsToolCandidates.ninja, 'ninja'], ['--version'], true),
-    probeBinary('dtc', [cfg.dtcPath ?? '', ...ncsToolCandidates.dtc, 'dtc'], ['--version'], true),
-    probeBinary(isWin ? 'python' : 'python3', [cfg.pythonPath ?? '', ...ncsToolCandidates.python, isWin ? 'python' : 'python3', 'python'], ['--version'], true),
-    probeBinary('arm-zephyr-eabi-gcc', [cfg.gccPath ?? '', gccSdkCandidate, ...ncsToolCandidates.gcc, 'arm-zephyr-eabi-gcc'], ['--version'], true),
-    probeBinary('git', ['git'], ['--version'], false),
+    probeBinary('west', [expandHome(cfg.westPath), ...discovered.west, isWin ? 'west.exe' : 'west'], ['--version'], true),
+    probeBinary('cmake', [expandHome(cfg.cmakePath), ...discovered.cmake, isWin ? 'cmake.exe' : 'cmake'], ['--version'], true),
+    probeBinary('ninja', [expandHome(cfg.ninjaPath), ...discovered.ninja, isWin ? 'ninja.exe' : 'ninja'], ['--version'], true),
+    probeBinary('dtc', [expandHome(cfg.dtcPath), ...discovered.dtc, isWin ? 'dtc.exe' : 'dtc'], ['--version'], true),
+    probeBinary(
+      isWin ? 'python' : 'python3',
+      [expandHome(cfg.pythonPath), ...discovered.python, isWin ? 'python.exe' : 'python3', 'python'],
+      ['--version'],
+      true,
+      true
+    ),
+    probeBinary(
+      'arm-zephyr-eabi-gcc',
+      [expandHome(cfg.gccPath), gccSdkCandidate, ...discovered.gcc, isWin ? 'arm-zephyr-eabi-gcc.exe' : 'arm-zephyr-eabi-gcc'],
+      ['--version'],
+      true
+    ),
+    probeBinary('git', [expandHome(cfg.gitPath), ...discovered.git, isWin ? 'git.exe' : 'git'], ['--version'], false),
   ]);
 
   const missingRequired = tools.filter((t) => t.required && !t.found).map((t) => t.name);
-  if (!zephyrBase || !fs.existsSync(zephyrBase)) {
+  if (!zephyrBase) {
     missingRequired.push('ZEPHYR_BASE');
   }
+
+  log('INFO', 'toolchain', 'Inspected host Zephyr / nRF Connect SDK toolchain', {
+    platform: `${process.platform}-${process.arch}`,
+    ready: missingRequired.length === 0,
+    zephyrBase,
+    zephyrSdkDir,
+    bundlesScanned: discovered.bundleDirs.length,
+    missingRequired,
+  });
 
   return {
     ready: missingRequired.length === 0,
     platform: `${process.platform}-${process.arch}`,
-    zephyrBase: zephyrBase && fs.existsSync(zephyrBase) ? zephyrBase : null,
-    zephyrSdkDir: zephyrSdkDir && fs.existsSync(zephyrSdkDir) ? zephyrSdkDir : null,
+    zephyrBase,
+    zephyrSdkDir,
     envConfigPath: getEnvConfigPath(),
     tools,
     missingRequired,
@@ -168,8 +525,9 @@ export async function inspectToolchain(): Promise<ToolchainStatusResponse> {
 }
 
 /**
- * Safely executes real `west build` using execFile (NO shell interpolation)
- * inside a confined workspace build directory.
+ * Safely executes real `west build` using spawn (NO shell interpolation)
+ * inside a confined workspace build directory, injecting discovered NCS
+ * toolchain bin directories into PATH so CMake/Ninja/DTC/GCC match 1:1.
  */
 export type SupportedBoardTarget = 'nrf52840dk/nrf52840' | 'nice_nano@2.0.0/nrf52840';
 
@@ -229,13 +587,34 @@ export async function runRealWestBuild(
     '-DDTC_OVERLAY_FILE=boards/nrf52840_promicro.overlay',
   ];
 
+  // Prepend detected tool directories (from NCS / VS Code bundle or env.json) to PATH
+  const extraPathDirs: string[] = [];
+  for (const t of toolchain.tools) {
+    if (t.found && t.path && path.isAbsolute(t.path)) {
+      const dir = path.dirname(t.path);
+      if (fs.existsSync(dir)) extraPathDirs.push(dir);
+    }
+  }
+  const existingPath = process.env.PATH ?? process.env.Path ?? '';
+  const mergedPath = Array.from(new Set([...extraPathDirs, ...existingPath.split(path.delimiter).filter(Boolean)])).join(path.delimiter);
+
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    PATH: mergedPath,
+    ...(process.platform === 'win32' ? { Path: mergedPath } : {}),
     ...(toolchain.zephyrBase ? { ZEPHYR_BASE: toolchain.zephyrBase } : {}),
     ...(toolchain.zephyrSdkDir ? { ZEPHYR_SDK_INSTALL_DIR: toolchain.zephyrSdkDir } : {}),
   };
 
-  log('INFO', 'west-build', 'Starting streaming west build', { projectId, boardTarget: target, pristine, args });
+  log('INFO', 'west-build', 'Starting streaming west build', {
+    projectId,
+    boardTarget: target,
+    pristine,
+    westBin,
+    zephyrBase: toolchain.zephyrBase,
+    zephyrSdkDir: toolchain.zephyrSdkDir,
+    args,
+  });
 
   return new Promise((resolve) => {
     const logs: string[] = [];
