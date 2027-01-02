@@ -352,6 +352,105 @@ apiRouter.get('/examples', (_req, res) => {
   res.json({ examples: listPresetExamples() });
 });
 
+// POST /api/examples/create-project — create a new project from a preset example without overwriting the active project
+apiRouter.post('/examples/create-project', (req, res) => {
+  const bodyParsed = z
+    .object({
+      exampleId: z.string().regex(/^[a-z0-9-]{1,64}$/, 'Invalid example ID'),
+      name: z.string().trim().min(1, 'Project name is required').max(80, 'Project name must be 80 characters or fewer'),
+    })
+    .safeParse(req.body);
+  if (!bodyParsed.success) {
+    res.status(400).json({ error: 'Invalid example project payload', details: bodyParsed.error.flatten() });
+    return;
+  }
+
+  const id = slugify(bodyParsed.data.name);
+  let built: ReturnType<typeof buildExampleProject>;
+  try {
+    built = buildExampleProject(bodyParsed.data.exampleId, id);
+  } catch (err) {
+    log('ERROR', 'examples', 'Example failed DRC validation during project creation', {
+      exampleId: bodyParsed.data.exampleId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    res.status(500).json({ error: 'Example failed internal DRC validation' });
+    return;
+  }
+
+  if (!built) {
+    res.status(404).json({ error: 'Example not found' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  db.insert(projects)
+    .values({
+      id,
+      name: bodyParsed.data.name,
+      description: built.meta.description,
+      targetBoard: TARGET_BOARD,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .run();
+
+  db.insert(schematics)
+    .values({
+      projectId: id,
+      filename: 'main.cysch',
+      canvasState: JSON.stringify(built.canvasState),
+    })
+    .run();
+
+  if (built.pinMappings.length > 0) {
+    db.insert(pinMappings)
+      .values(
+        built.pinMappings.map((pm) => ({
+          projectId: id,
+          gpioPin: pm.gpioPin,
+          alias: pm.alias,
+          peripheralNodeId: pm.peripheralNodeId,
+          zephyrNodeLabel: pm.zephyrNodeLabel,
+        }))
+      )
+      .run();
+  }
+
+  const newConfigs = built.canvasState.nodes
+    .filter((n) => !['pin', 'ref'].includes(n.category))
+    .map((n) => ({
+      projectId: id,
+      nodeId: n.id,
+      componentType: n.type,
+      instanceName: n.instanceName,
+      propertiesJson: JSON.stringify(n.properties),
+    }));
+  if (newConfigs.length > 0) {
+    db.insert(componentConfigs).values(newConfigs).run();
+  }
+
+  const detail = loadProjectDetail(id);
+  if (detail) {
+    try {
+      syncProjectToExternalWorkspace(detail);
+    } catch (err) {
+      log('WARN', 'workspace', 'Could not sync new example project to external workspace', {
+        projectId: detail.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  log('INFO', 'examples', 'Created new project from preset example', {
+    projectId: id,
+    name: bodyParsed.data.name,
+    exampleId: bodyParsed.data.exampleId,
+    blocks: built.meta.blocksCount,
+    pins: built.meta.pinsCount,
+  });
+  res.status(201).json({ project: detail, example: built.meta });
+});
+
 // POST /api/projects/:id/load-example — persist preset example schematic + pins into active project
 apiRouter.post('/projects/:id/load-example', (req, res) => {
   const idParsed = projectIdSchema.safeParse(req.params.id);

@@ -59,7 +59,9 @@ export default function App() {
     'nrf52840dk/nrf52840'
   );
   const [isCodeStale, setIsCodeStale] = useState(false);
-  const [pendingExampleId, setPendingExampleId] = useState<string | null>(null);
+  const [pendingExample, setPendingExample] = useState<PresetExampleMeta | null>(null);
+  const [newExampleProjectName, setNewExampleProjectName] = useState('');
+  const [exampleNameError, setExampleNameError] = useState<string | null>(null);
 
   const prefSaveTimerRef = useRef<number | null>(null);
   const historyPastRef = useRef<CanvasState[]>([]);
@@ -815,20 +817,33 @@ export default function App() {
     [fetchProjectsList]
   );
 
-  const handleLoadExample = useCallback(
-    async (exampleId: string) => {
-      if (!project) return;
+  const handleCreateProjectFromExample = useCallback(
+    async (example: PresetExampleMeta, requestedName: string) => {
+      const trimmedName = requestedName.trim();
+      if (!trimmedName) {
+        setExampleNameError('Project name is required.');
+        return;
+      }
+      if (trimmedName.length > 80) {
+        setExampleNameError('Project name must be 80 characters or fewer.');
+        return;
+      }
+      setExampleNameError(null);
       setIsLoadingExample(true);
-      setStatusMessage(`Loading example "${exampleId}"…`);
+      setStatusMessage(`Creating project "${trimmedName}" from example "${example.name}"…`);
       try {
-        const res = await fetch(`/api/projects/${encodeURIComponent(project.id)}/load-example`, {
+        const res = await fetch('/api/examples/create-project', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ exampleId }),
+          body: JSON.stringify({ exampleId: example.id, name: trimmedName }),
         });
-        if (!res.ok) throw new Error('Failed to load example');
+        if (!res.ok) {
+          const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+          throw new Error(errBody?.error || 'Failed to create project from example');
+        }
         const data = (await res.json()) as { project: ProjectDetail; example: PresetExampleMeta };
         const detail = data.project;
+        setPendingExample(null);
         setProject(detail);
         setCanvasState(detail.schematic.canvasState);
         historyPastRef.current = [];
@@ -856,20 +871,22 @@ export default function App() {
           setSramBytes(gen.summary.sramEstimateBytes);
           setSramPercent(gen.summary.sramPercent);
           setOutputSummary([
-            `Loaded example "${data.example.name}" (${data.example.blocksCount} blocks, ${data.example.pinsCount} pins)`,
+            `Created project "${detail.name}" from example "${data.example.name}" (${data.example.blocksCount} blocks, ${data.example.pinsCount} pins)`,
             ...gen.files.map((f) => `  [OK] ${f.path} — ${f.description}`),
             `Active Kconfig flags: ${gen.kconfigFlags.length} | Nets: ${gen.summary.wires}`,
           ]);
         }
         await fetchProjectsList();
-        setStatusMessage(`Loaded example: ${data.example.name}`);
+        setStatusMessage(`Created project "${detail.name}" from ${data.example.name}`);
       } catch (err) {
-        setStatusMessage(err instanceof Error ? err.message : 'Unable to load example');
+        const msg = err instanceof Error ? err.message : 'Unable to create project from example';
+        setExampleNameError(msg);
+        setStatusMessage(msg);
       } finally {
         setIsLoadingExample(false);
       }
     },
-    [project, fetchProjectsList]
+    [fetchProjectsList]
   );
 
   const selectedNode = useMemo(
@@ -917,11 +934,11 @@ export default function App() {
         onOpenProjects={() => setProjectsModalOpen(true)}
         onOpenSettings={() => setSettingsModalOpen(true)}
         onLoadExample={(exId) => {
-          if (canvasState && canvasState.nodes.length > 0) {
-            setPendingExampleId(exId);
-          } else {
-            void handleLoadExample(exId);
-          }
+          const found = examples.find((e) => e.id === exId);
+          if (!found) return;
+          setNewExampleProjectName(found.name);
+          setExampleNameError(null);
+          setPendingExample(found);
         }}
       />
 
@@ -1075,34 +1092,70 @@ export default function App() {
         onClose={() => setSettingsModalOpen(false)}
       />
 
-      {pendingExampleId && (
-        <div className="fixed inset-0 bg-slate-900/35 backdrop-blur-[1px] z-50 flex items-center justify-center p-4">
-          <div className="w-full max-w-[400px] bg-white border border-[#E2E8F0] rounded-xl shadow-xl p-4 space-y-3">
-            <h3 className="text-[13.5px] font-semibold text-[#0F172A]">Replace Current Schematic?</h3>
-            <p className="text-[12px] text-slate-600 leading-relaxed">
-              Loading preset <span className="font-mono font-medium text-[#0F172A]">{pendingExampleId}</span> will replace the blocks and pin mappings currently in <span className="font-mono">{project.name}</span>.
-            </p>
+      {pendingExample && (
+        <div
+          className="fixed inset-0 bg-slate-900/35 backdrop-blur-[1px] z-50 flex items-center justify-center p-4"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && !isLoadingExample) setPendingExample(null);
+          }}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleCreateProjectFromExample(pendingExample, newExampleProjectName);
+            }}
+            className="w-full max-w-[440px] bg-white border border-[#E2E8F0] rounded-xl shadow-xl p-5 space-y-3.5"
+          >
+            <div className="space-y-1">
+              <h3 className="text-[14px] font-semibold text-[#0F172A]">Create Project from Example</h3>
+              <p className="text-[12px] text-slate-600 leading-relaxed">
+                This creates a new project based on <span className="font-medium text-[#0F172A]">{pendingExample.name}</span> without modifying <span className="font-mono">{project.name}</span>.
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="example-project-name" className="block text-[11.5px] font-medium text-slate-700">
+                Project Name
+              </label>
+              <input
+                id="example-project-name"
+                type="text"
+                autoFocus
+                maxLength={80}
+                value={newExampleProjectName}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => {
+                  setNewExampleProjectName(e.target.value);
+                  if (exampleNameError) setExampleNameError(null);
+                }}
+                placeholder={pendingExample.name}
+                disabled={isLoadingExample}
+                className="w-full h-[34px] px-3 rounded-md border border-[#CBD5E1] bg-white text-[12.5px] text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#0070C5]/30 focus:border-[#0070C5] disabled:bg-slate-50"
+              />
+              {exampleNameError && (
+                <p className="text-[11px] text-rose-600">{exampleNameError}</p>
+              )}
+              <p className="text-[11px] text-slate-500">
+                {pendingExample.blocksCount} blocks · {pendingExample.pinsCount} pins · {pendingExample.category}
+              </p>
+            </div>
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setPendingExampleId(null)}
-                className="h-[30px] px-3 rounded-md border border-[#E2E8F0] bg-white hover:bg-slate-50 text-[12px] text-slate-700"
+                disabled={isLoadingExample}
+                onClick={() => setPendingExample(null)}
+                className="h-[32px] px-3 rounded-md border border-[#E2E8F0] bg-white hover:bg-slate-50 text-[12px] text-slate-700 disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
-                type="button"
-                onClick={() => {
-                  const exId = pendingExampleId;
-                  setPendingExampleId(null);
-                  void handleLoadExample(exId);
-                }}
-                className="h-[30px] px-3 rounded-md bg-[#0070C5] hover:bg-[#005EA6] text-white text-[12px] font-medium"
+                type="submit"
+                disabled={isLoadingExample || !newExampleProjectName.trim()}
+                className="h-[32px] px-3.5 rounded-md bg-[#0070C5] hover:bg-[#005EA6] text-white text-[12px] font-medium disabled:opacity-50"
               >
-                Load Example
+                {isLoadingExample ? 'Creating…' : 'Create Project'}
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
     </div>
