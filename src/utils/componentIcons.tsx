@@ -167,16 +167,36 @@ const GROUP_BADGE_STYLE: Record<LibraryGroup, string> = {
   'Code & Control': 'bg-sky-50 border-sky-200 text-[#0070C5]',
 };
 
+const GROUP_ICON_COLOR: Record<LibraryGroup, string> = {
+  'Clock & Power': 'text-[#0070C5]',
+  'Low Power': 'text-emerald-700',
+  'GPIO & Timers': 'text-green-700',
+  'Analog & Audio': 'text-amber-700',
+  'Wired Comms': 'text-blue-700',
+  'BLE & Wireless': 'text-[#7929D2]',
+  'Security & Storage': 'text-slate-700',
+  'OTA & Bootloader': 'text-[#9454DB]',
+  'RTOS & SDK': 'text-indigo-700',
+  'Digital Logic': 'text-teal-700',
+  'Code & Control': 'text-[#0070C5]',
+};
+
 export function ComponentLibraryIcon({
   type,
   group,
   className = 'w-3.5 h-3.5',
+  bare = false,
 }: {
   type: string;
   group: LibraryGroup;
   className?: string;
+  bare?: boolean;
 }) {
   const Icon = ICON_BY_TYPE[type] ?? Bell;
+  if (bare) {
+    const colorClass = GROUP_ICON_COLOR[group] ?? 'text-slate-600';
+    return <Icon className={`${className} shrink-0 ${colorClass}`} strokeWidth={1.75} aria-hidden="true" />;
+  }
   const badgeClass = GROUP_BADGE_STYLE[group] ?? 'bg-slate-100 border-slate-200 text-slate-600';
   return (
     <span

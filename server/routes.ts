@@ -315,9 +315,10 @@ apiRouter.get('/logs', (req, res) => {
 });
 
 // GET /api/toolchain/status
-apiRouter.get('/toolchain/status', async (_req, res) => {
+apiRouter.get('/toolchain/status', async (req, res) => {
   try {
-    const status = await inspectToolchain();
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const status = await inspectToolchain({ refresh });
     res.json(status);
   } catch (err) {
     log('ERROR', 'toolchain', 'Toolchain inspection failed', {
@@ -1044,7 +1045,10 @@ apiRouter.post('/projects/:id/build/stream', async (req, res) => {
     const toolchain = await inspectToolchain();
 
     if (!toolchain.ready || !projectDir) {
-      sendLog(`[miss] Local toolchain not ready: ${toolchain.missingRequired.join(', ') || 'workspace unavailable'}`);
+      const reason = !toolchain.ready
+        ? `Toolchain not installed or timed out: ${toolchain.missingRequired.join(', ')}`
+        : 'External project workspace directory is unavailable';
+      sendLog(`[miss] ${reason}`);
       const response: BuildResponse = {
         projectId: detail.id,
         compiled: false,
@@ -1053,8 +1057,8 @@ apiRouter.post('/projects/:id/build/stream', async (req, res) => {
         timestamp: new Date().toISOString(),
         durationMs: 0,
         command,
-        logs: [`$ ${command}`, `[miss] Toolchain not installed: ${toolchain.missingRequired.join(', ')}`],
-        errors: [`Missing required toolchain: ${toolchain.missingRequired.join(', ')}`],
+        logs: [`$ ${command}`, `[miss] ${reason}`],
+        errors: [reason],
         flashBytes: mem.flashBytes,
         flashTotalBytes: mem.flashTotalBytes,
         flashPercent: mem.flashPercent,

@@ -506,6 +506,9 @@ function buildBundleEnv(
   return env;
 }
 
+let cachedReadyStatus: { value: ToolchainStatusResponse; expiresAt: number } | null = null;
+const READY_CACHE_TTL_MS = 30_000;
+
 async function probeBinary(
   name: string,
   candidates: string[],
@@ -514,6 +517,7 @@ async function probeBinary(
   requirePython3 = false
 ): Promise<ToolchainToolStatus> {
   const seen = new Set<string>();
+  const timeoutMs = name === 'west' ? 10_000 : 6_000;
   for (const raw of candidates) {
     const bin = raw.trim();
     if (!bin || seen.has(bin)) continue;
@@ -523,27 +527,46 @@ async function probeBinary(
     // If candidate is an absolute path, skip straight if missing (avoids spawning ENOENT)
     if (path.isAbsolute(bin) && !fs.existsSync(bin)) continue;
     const bundleDir = inferNcsBundleDir(bin);
-    try {
-      const { stdout, stderr } = await execFileAsync(bin, versionArgs, {
-        timeout: 2500,
-        windowsHide: true,
-        env: bundleDir ? buildBundleEnv(bundleDir) : process.env,
-      });
-      const text = (stdout || stderr || '').trim().split(/\r?\n/)[0]?.slice(0, 80) ?? '';
-      if (requirePython3 && !/Python 3/i.test(text)) continue;
-      return { name, found: true, path: bin, version: text, required };
-    } catch (err) {
-      const e = err as { code?: string | number; stderr?: string; stdout?: string; message?: string };
-      // Expected when probing candidate paths / PATH entries for uninstalled tools
-      if (e.code === 'ENOENT') continue;
-      const detail = (e.stderr || e.stdout || e.message || '').trim().split(/\r?\n/).pop()?.slice(0, 140);
-      log('DEBUG', 'toolchain', 'Tool probe candidate exited non-zero', { name, bin, bundleDir, detail });
+    const maxAttempts = name === 'west' ? 2 : 1;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const { stdout, stderr } = await execFileAsync(bin, versionArgs, {
+          timeout: timeoutMs,
+          windowsHide: true,
+          env: bundleDir ? buildBundleEnv(bundleDir) : process.env,
+        });
+        const text = (stdout || stderr || '').trim().split(/\r?\n/)[0]?.slice(0, 80) ?? '';
+        if (requirePython3 && !/Python 3/i.test(text)) break;
+        return { name, found: true, path: bin, version: text, required };
+      } catch (err) {
+        const e = err as { code?: string | number; killed?: boolean; signal?: string; stderr?: string; stdout?: string; message?: string };
+        // Expected when probing candidate paths / PATH entries for uninstalled tools
+        if (e.code === 'ENOENT') break;
+        const timedOut = e.killed === true || e.code === 'ETIMEDOUT' || e.signal === 'SIGTERM';
+        if (timedOut && attempt < maxAttempts) {
+          log('WARN', 'toolchain', 'Tool probe timed out — retrying once', { name, bin, timeoutMs });
+          continue;
+        }
+        const detail = (e.stderr || e.stdout || e.message || '').trim().split(/\r?\n/).pop()?.slice(0, 140);
+        log(timedOut ? 'WARN' : 'DEBUG', 'toolchain', timedOut ? 'Tool probe timed out' : 'Tool probe candidate exited non-zero', {
+          name,
+          bin,
+          bundleDir,
+          timeoutMs,
+          detail,
+        });
+        break;
+      }
     }
   }
   return { name, found: false, required };
 }
 
-export async function inspectToolchain(): Promise<ToolchainStatusResponse> {
+export async function inspectToolchain(options?: { refresh?: boolean }): Promise<ToolchainStatusResponse> {
+  if (!options?.refresh && cachedReadyStatus && Date.now() < cachedReadyStatus.expiresAt) {
+    return cachedReadyStatus.value;
+  }
+
   const cfg = loadEnvConfig();
   const isWin = process.platform === 'win32';
   const discovered = discoverNcsAndVsCodeCandidates(cfg);
@@ -601,7 +624,7 @@ export async function inspectToolchain(): Promise<ToolchainStatusResponse> {
     missingRequired,
   });
 
-  return {
+  const status: ToolchainStatusResponse = {
     ready: missingRequired.length === 0,
     platform: `${process.platform}-${process.arch}`,
     zephyrBase,
@@ -611,6 +634,14 @@ export async function inspectToolchain(): Promise<ToolchainStatusResponse> {
     missingRequired,
     checkedAt: new Date().toISOString(),
   };
+
+  if (status.ready) {
+    cachedReadyStatus = { value: status, expiresAt: Date.now() + READY_CACHE_TTL_MS };
+  } else {
+    cachedReadyStatus = null;
+  }
+
+  return status;
 }
 
 /**

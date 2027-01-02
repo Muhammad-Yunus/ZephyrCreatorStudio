@@ -129,9 +129,9 @@ export default function App() {
 
   const saveTimerRef = useRef<number | null>(null);
 
-  const refreshToolchain = useCallback(async () => {
+  const refreshToolchain = useCallback(async (force = false) => {
     try {
-      const res = await fetch('/api/toolchain/status');
+      const res = await fetch(force ? '/api/toolchain/status?refresh=1' : '/api/toolchain/status');
       if (!res.ok) return null;
       const data = (await res.json()) as ToolchainStatusResponse;
       setToolchain(data);
@@ -1064,7 +1064,7 @@ export default function App() {
         toolchain={toolchain}
         jlinkStatus={jlinkStatus}
         workspaceStatus={workspaceStatus}
-        onRefreshToolchain={() => void refreshToolchain()}
+        onRefreshToolchain={() => void refreshToolchain(true)}
         onRefreshJlink={() => void refreshJlink()}
         onRefreshWorkspace={() => void refreshWorkspace()}
         onSaveJlinkSettings={saveJlinkSettings}

@@ -338,6 +338,9 @@ export function SchematicNodeCard({
 
   // Standard Peripheral / Software Block Card
   const colors = HEADER_COLORS[node.category] ?? HEADER_COLORS.rtos;
+  const iconSizeClass =
+    node.height <= 80 ? 'w-4 h-4' : node.height <= 96 ? 'w-[18px] h-[18px]' : 'w-5 h-5';
+  const nodeGroup = COMPONENT_LIBRARY.find((c) => c.type === node.type)?.group ?? 'RTOS & SDK';
 
   return (
     <div
@@ -349,7 +352,7 @@ export function SchematicNodeCard({
         height: node.height,
         borderColor: isSelected || isHighlighted ? '#0284C7' : colors.border,
       }}
-      className={`absolute bg-[#F8FAFC] border rounded-[2px] select-none transition-shadow ${
+      className={`absolute bg-[#F8FAFC] border rounded-[2px] select-none transition-shadow flex flex-col ${
         isSelected || isHighlighted
           ? 'ring-2 ring-sky-300 shadow-[0_2px_10px_rgba(2,132,199,0.18)] z-20'
           : 'shadow-[0_1px_2px_rgba(15,23,42,0.06)] z-10'
@@ -357,103 +360,93 @@ export function SchematicNodeCard({
     >
       <div
         style={{ backgroundColor: colors.bg, borderBottomColor: colors.border }}
-        className="h-[22px] border-b flex items-center justify-center px-1.5"
+        className="h-[22px] shrink-0 border-b flex items-center justify-center px-1.5"
       >
         <span className="text-[11px] font-semibold tracking-[-0.01em] text-[#0F172A] truncate">
           {node.title}
         </span>
       </div>
 
-      <div className="text-center text-[9.5px] font-medium text-slate-700 pt-1 px-1 truncate">
-        {node.subtitle}
-      </div>
+      <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-1.5 py-0.5 overflow-hidden">
+        <div className="w-full text-center text-[9.5px] font-medium text-slate-700 leading-tight truncate shrink-0">
+          {node.subtitle}
+        </div>
 
-      <div className="px-2 pt-1 flex flex-col items-center justify-center">
-        {(node.type === 'clock' || node.type === 'lfclk') && (
-          <div className="w-[74px] h-[26px] bg-white border border-slate-400 rounded-[2px] flex items-center justify-center">
-            <svg width="62" height="18" viewBox="0 0 62 18">
-              <path d="M2 14 H10 V4 H20 V14 H30 V4 H40 V14 H50 V4 H60" fill="none" stroke="#2563EB" strokeWidth="1.4" />
-            </svg>
-          </div>
-        )}
+        <div className="flex-1 min-h-0 w-full flex flex-col items-center justify-center overflow-hidden">
+          {(node.type === 'clock' || node.type === 'lfclk') && (
+            <div className="self-start ml-1 w-[62px] h-[24px] bg-white/90 border border-slate-400/80 rounded-[2px] flex items-center justify-center">
+              <svg width="52" height="15" viewBox="0 0 62 18">
+                <path d="M2 14 H10 V4 H20 V14 H30 V4 H40 V14 H50 V4 H60" fill="none" stroke="#2563EB" strokeWidth="1.4" />
+              </svg>
+            </div>
+          )}
 
-        {node.type === 'pwm' && (
-          <div className="mt-8 flex flex-col items-center">
-            <div className="w-[54px] h-[28px] bg-white border border-slate-400 rounded-[2px] flex flex-col items-center justify-center px-1">
-              <svg width="44" height="15" viewBox="0 0 44 15">
+          {node.type === 'pwm' && (
+            <div className="mt-auto mb-0.5 w-[52px] h-[26px] bg-white/90 border border-slate-400/80 rounded-[2px] flex flex-col items-center justify-center px-1">
+              <svg width="42" height="13" viewBox="0 0 44 15">
                 <path d="M2 13 V3 H14 V13 H26 V3 H38 V13 H42" fill="none" stroke="#16A34A" strokeWidth="1.35" />
               </svg>
-              <span className="text-[7.5px] font-mono text-slate-600 leading-none mt-0.5 tabular-nums">
+              <span className="text-[7px] font-mono text-slate-600 leading-none mt-0.5 tabular-nums">
                 {String(node.properties.dutyCyclePercent ?? 50)}% duty
               </span>
             </div>
-          </div>
-        )}
+          )}
 
-        {node.type === 'uart' && (
-          <div className="mt-10 self-start ml-0.5 flex flex-col gap-0.5 max-w-[82px]">
-            <div className="px-1.5 py-0.5 bg-white border border-slate-300 rounded-[2px] text-[8.5px] font-mono text-slate-700 tabular-nums w-fit">
+          {node.type === 'uart' && (
+            <div className="mt-auto mb-0.5 px-1.5 py-[1px] bg-white/90 border border-slate-300 rounded-[2px] text-[8px] font-mono text-slate-700 tabular-nums max-w-[90px] truncate">
               {String(node.properties.baudRate ?? 115200)} bps
             </div>
-          </div>
-        )}
+          )}
 
-        {node.type === 'text_const' && (
-          <div className="mt-5 self-center flex flex-col items-center gap-0.5 max-w-[132px]">
+          {node.type === 'text_const' && (
             <div
               title={String(node.properties.text ?? '')}
-              className="px-1.5 py-0.5 bg-sky-50 border border-sky-200 rounded-[2px] text-[8px] font-mono text-sky-800 truncate max-w-[126px]"
+              className="px-1.5 py-[1px] bg-sky-50 border border-sky-200 rounded-[2px] text-[8px] font-mono text-sky-800 truncate max-w-[92px]"
             >
               &quot;{String(node.properties.text ?? '').trim() || '(empty)'}&quot;
               {node.properties.appendCrlf !== false ? '\\r\\n' : ''}
             </div>
-          </div>
-        )}
+          )}
 
-        {node.type === 'control_reg' && (
-          <div className="mt-2 self-start ml-0.5 w-[66px] h-[44px] bg-white border border-slate-500 rounded-[2px] flex flex-col items-center justify-center gap-0.5 p-1">
-            <div className="flex items-center gap-1">
-              <span className="w-[7px] h-[7px] border border-slate-400 bg-slate-50" />
-              <span className="w-[7px] h-[7px] border border-slate-400 bg-slate-50" />
-              <span className="w-[7px] h-[7px] border border-slate-400 bg-slate-50" />
+          {node.type === 'control_reg' && (
+            <div className="self-start ml-0.5 w-[56px] h-[36px] bg-white/90 border border-slate-400/80 rounded-[2px] flex flex-col items-center justify-center gap-0.5 p-0.5">
+              <div className="flex items-center gap-1">
+                <span className="w-[6px] h-[6px] border border-slate-400 bg-slate-50" />
+                <span className="w-[6px] h-[6px] border border-slate-400 bg-slate-50" />
+                <span className="w-[6px] h-[6px] border border-slate-400 bg-slate-50" />
+              </div>
+              <span className="text-[7.5px] font-mono text-slate-700 leading-none">[0n..RC]</span>
+              <svg width="32" height="7" viewBox="0 0 36 8">
+                <line x1="2" y1="4" x2="31" y2="4" stroke="#16A34A" strokeWidth="1.2" />
+                <polyline points="28,1.5 32,4 28,6.5" fill="none" stroke="#16A34A" strokeWidth="1.2" />
+              </svg>
             </div>
-            <span className="text-[8px] font-mono text-slate-700 leading-none">[0n..RC]</span>
-            <svg width="36" height="8" viewBox="0 0 36 8">
-              <line x1="2" y1="4" x2="31" y2="4" stroke="#16A34A" strokeWidth="1.2" />
-              <polyline points="28,1.5 32,4 28,6.5" fill="none" stroke="#16A34A" strokeWidth="1.2" />
-            </svg>
-          </div>
-        )}
+          )}
 
-        {node.type === 'status_reg' && (
-          <div className="mt-1.5 self-end mr-0.5 w-[64px] h-[48px] bg-white border border-slate-500 rounded-[2px] flex flex-col items-center justify-center gap-0.5 p-1">
-            <svg width="36" height="8" viewBox="0 0 36 8">
-              <line x1="4" y1="4" x2="34" y2="4" stroke="#2563EB" strokeWidth="1.2" />
-              <polyline points="8,1.5 4,4 8,6.5" fill="none" stroke="#2563EB" strokeWidth="1.2" />
-            </svg>
-            <span className="text-[8px] font-mono text-slate-700 leading-none">[SD_SX]</span>
-            <div className="flex items-center gap-1">
-              <span className="w-[7px] h-[7px] border border-blue-400 bg-blue-50" />
-              <span className="w-[7px] h-[7px] border border-blue-400 bg-blue-50" />
-              <span className="w-[7px] h-[7px] border border-blue-400 bg-blue-50" />
+          {node.type === 'status_reg' && (
+            <div className="self-end mr-0.5 w-[56px] h-[38px] bg-white/90 border border-slate-400/80 rounded-[2px] flex flex-col items-center justify-center gap-0.5 p-0.5">
+              <svg width="32" height="7" viewBox="0 0 36 8">
+                <line x1="4" y1="4" x2="34" y2="4" stroke="#2563EB" strokeWidth="1.2" />
+                <polyline points="8,1.5 4,4 8,6.5" fill="none" stroke="#2563EB" strokeWidth="1.2" />
+              </svg>
+              <span className="text-[7.5px] font-mono text-slate-700 leading-none">[SD_SX]</span>
+              <div className="flex items-center gap-1">
+                <span className="w-[6px] h-[6px] border border-blue-400 bg-blue-50" />
+                <span className="w-[6px] h-[6px] border border-blue-400 bg-blue-50" />
+                <span className="w-[6px] h-[6px] border border-blue-400 bg-blue-50" />
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Consistent vector icon badges for ALL peripheral, wireless, storage & RTOS blocks */}
-        {!['clock', 'lfclk', 'pwm', 'uart', 'text_const', 'control_reg', 'status_reg'].includes(node.type) && (
-          <div className="mt-2 p-1 rounded bg-white border border-slate-200/90 shadow-[0_1px_1px_rgba(15,23,42,0.04)] flex items-center justify-center">
-            <ComponentLibraryIcon
-              type={node.type}
-              group={COMPONENT_LIBRARY.find((c) => c.type === node.type)?.group ?? 'RTOS & SDK'}
-              className="w-4 h-4"
-            />
-          </div>
-        )}
+          {/* Clean flat centered vector icon (no inner box/glow) for all other blocks */}
+          {!['clock', 'lfclk', 'pwm', 'uart', 'text_const', 'control_reg', 'status_reg'].includes(node.type) && (
+            <ComponentLibraryIcon type={node.type} group={nodeGroup} className={iconSizeClass} bare />
+          )}
+        </div>
       </div>
 
       {node.caption && (
-        <div className="absolute bottom-[5px] left-0 right-0 text-center text-[8.5px] font-mono text-slate-600 pointer-events-none truncate px-1">
+        <div className="h-[15px] shrink-0 text-center text-[8.5px] leading-[15px] font-mono text-slate-600 pointer-events-none truncate px-1.5">
           {node.caption}
         </div>
       )}
