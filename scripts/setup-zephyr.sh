@@ -319,19 +319,74 @@ if [[ "${FREE_KB}" =~ ^[0-9]+$ ]] && [[ "${FREE_KB}" -gt 0 ]]; then
   fi
 fi
 
+# Infer NCS toolchain bundle root from a binary path (e.g. ~/ncs/toolchains/<id>/usr/local/bin/west)
+infer_ncs_bundle_dir() {
+  local p="${1:-}"
+  local root=""
+  case "${p}" in
+    */usr/local/bin/*) root="${p%%/usr/local/bin/*}" ;;
+    */opt/bin/Scripts/*) root="${p%%/opt/bin/Scripts/*}" ;;
+    */opt/bin/*) root="${p%%/opt/bin/*}" ;;
+    */usr/bin/*) root="${p%%/usr/bin/*}" ;;
+    */opt/zephyr-sdk/*) root="${p%%/opt/zephyr-sdk/*}" ;;
+  esac
+  if [[ -n "${root}" && ( -d "${root}/opt/bin" || -d "${root}/usr/local/bin" ) ]]; then
+    printf '%s' "${root}"
+    return 0
+  fi
+  return 1
+}
+
+# Build scoped bundle env args (PATH, PYTHONHOME, PYTHONPATH) for probing NCS binaries
+# Usage: run_in_bundle_env <bundle_dir> <bin> <flag>
+run_in_bundle_env() {
+  local bdir="$1" bin="$2" flag="$3"
+  local extra_path="" py_home="" py_path="" sd
+  for sd in "usr/local/bin" "opt/bin" "opt/bin/Scripts" "usr/bin" "bin" "opt/zephyr-sdk/arm-zephyr-eabi/bin"; do
+    [[ -d "${bdir}/${sd}" ]] && extra_path="${extra_path:+${extra_path}:}${bdir}/${sd}"
+  done
+  if [[ -x "${bdir}/opt/bin/python3" || -x "${bdir}/opt/bin/python" ]]; then
+    py_home="${bdir}/opt/bin"
+  fi
+  for sd in "opt/bin/Lib" "opt/bin/Lib/site-packages"; do
+    [[ -d "${bdir}/${sd}" ]] && py_path="${py_path:+${py_path}:}${bdir}/${sd}"
+  done
+  local sp
+  for sp in "${bdir}"/usr/local/lib/python*/site-packages "${bdir}"/usr/lib/python*/site-packages "${bdir}"/usr/lib/python*/dist-packages; do
+    [[ -d "${sp}" ]] && py_path="${py_path:+${py_path}:}${sp}"
+  done
+  env \
+    PATH="${extra_path:+${extra_path}:}${PATH}" \
+    ${py_home:+PYTHONHOME="${py_home}"} \
+    ${py_path:+PYTHONPATH="${py_path}${PYTHONPATH:+:${PYTHONPATH}}"} \
+    "${bin}" "${flag}" 2>&1
+}
+
 # Verify a binary actually executes with --version (captures first line)
-# Usage: try_exec_bin <path> <ver_flag> -> prints version string on stdout, returns 0 on success
+# Usage: try_exec_bin <path> <ver_flag> [bundle_dir] -> prints version string on stdout, returns 0 on success
 try_exec_bin() {
   local bin="$1"
   local flag="${2:---version}"
+  local bdir="${3:-}"
   if [[ -z "${bin}" || ! -f "${bin}" || ! -x "${bin}" ]]; then
     return 1
   fi
+  if [[ -z "${bdir}" ]]; then
+    bdir="$(infer_ncs_bundle_dir "${bin}" || true)"
+  fi
   local out=""
-  if out="$("${bin}" "${flag}" 2>&1)"; then
+  if [[ -n "${bdir}" ]]; then
+    if out="$(run_in_bundle_env "${bdir}" "${bin}" "${flag}")"; then
+      printf '%s' "${out}" | head -n1 | tr -d '\r' | cut -c1-90
+      return 0
+    fi
+  elif out="$("${bin}" "${flag}" 2>&1)"; then
     printf '%s' "${out}" | head -n1 | tr -d '\r' | cut -c1-90
     return 0
   fi
+  local err_line
+  err_line="$(printf '%s' "${out}" | grep -v '^[[:space:]]*$' | tail -n1 | tr -d '\r' | cut -c1-120 || true)"
+  [[ -n "${err_line}" ]] && log DEBUG "Probe failed for ${bin}: ${err_line}"
   return 1
 }
 
@@ -371,7 +426,7 @@ read_zephyr_version() {
 }
 
 set_tool_if_empty() {
-  local tool="$1" bin="$2" src="$3" flag="${4:---version}"
+  local tool="$1" bin="$2" src="$3" flag="${4:---version}" bdir="${5:-}"
   local cur=""
   case "${tool}" in
     west) cur="${FOUND_WEST}" ;;
@@ -393,11 +448,16 @@ set_tool_if_empty() {
   [[ -z "${resolved}" ]] && return 0
 
   local ver=""
-  if ver="$(try_exec_bin "${resolved}" "${flag}")"; then
+  if ver="$(try_exec_bin "${resolved}" "${flag}" "${bdir}")"; then
     # Extra sanity check: python3 must be Python 3.x
     if [[ "${tool}" == "python3" && "${ver}" != *"Python 3"* ]]; then
       log DEBUG "Ignoring non-Python3 binary: ${resolved} (${ver})"
       return 0
+    fi
+    if [[ -z "${FOUND_TC_BUNDLE}" ]]; then
+      local inferred=""
+      inferred="$( [[ -n "${bdir}" ]] && printf '%s' "${bdir}" || infer_ncs_bundle_dir "${resolved}" || true )"
+      [[ -n "${inferred}" ]] && FOUND_TC_BUNDLE="${inferred}"
     fi
     log DEBUG "FOUND ${tool} [${src}]: ${resolved} (${ver})"
     case "${tool}" in
@@ -430,14 +490,14 @@ scan_ncs_bundle() {
   local sd
   for sd in "${subdirs[@]}"; do
     [[ -d "${tc}/${sd}" ]] || continue
-    if set_tool_if_empty west    "${tc}/${sd}/west"    "${src_label}"; then matched=1; fi
-    if set_tool_if_empty cmake   "${tc}/${sd}/cmake"   "${src_label}"; then matched=1; fi
-    if set_tool_if_empty ninja   "${tc}/${sd}/ninja"   "${src_label}"; then matched=1; fi
-    if set_tool_if_empty dtc     "${tc}/${sd}/dtc"     "${src_label}"; then matched=1; fi
-    if set_tool_if_empty python3 "${tc}/${sd}/python3" "${src_label}"; then matched=1; fi
-    if set_tool_if_empty python3 "${tc}/${sd}/python"  "${src_label}"; then matched=1; fi
-    if set_tool_if_empty git     "${tc}/${sd}/git"     "${src_label}"; then matched=1; fi
-    if set_tool_if_empty gperf   "${tc}/${sd}/gperf"   "${src_label}"; then matched=1; fi
+    if set_tool_if_empty west    "${tc}/${sd}/west"    "${src_label}" "--version" "${tc}"; then matched=1; fi
+    if set_tool_if_empty cmake   "${tc}/${sd}/cmake"   "${src_label}" "--version" "${tc}"; then matched=1; fi
+    if set_tool_if_empty ninja   "${tc}/${sd}/ninja"   "${src_label}" "--version" "${tc}"; then matched=1; fi
+    if set_tool_if_empty dtc     "${tc}/${sd}/dtc"     "${src_label}" "--version" "${tc}"; then matched=1; fi
+    if set_tool_if_empty python3 "${tc}/${sd}/python3" "${src_label}" "--version" "${tc}"; then matched=1; fi
+    if set_tool_if_empty python3 "${tc}/${sd}/python"  "${src_label}" "--version" "${tc}"; then matched=1; fi
+    if set_tool_if_empty git     "${tc}/${sd}/git"     "${src_label}" "--version" "${tc}"; then matched=1; fi
+    if set_tool_if_empty gperf   "${tc}/${sd}/gperf"   "${src_label}" "--version" "${tc}"; then matched=1; fi
   done
 
   # Embedded Zephyr SDK inside NCS bundle
@@ -453,13 +513,13 @@ scan_ncs_bundle() {
         SRC_SDK_DIR="${src_label}"
         VER_SDK_DIR="$(basename "${d}")"
       fi
-      set_tool_if_empty gcc "${d}/arm-zephyr-eabi/bin/arm-zephyr-eabi-gcc" "${src_label}" || true
+      set_tool_if_empty gcc "${d}/arm-zephyr-eabi/bin/arm-zephyr-eabi-gcc" "${src_label}" "--version" "${tc}" || true
       matched=1
     fi
   done
   # Fallback direct arm-zephyr-eabi inside bundle
   if [[ -x "${tc}/arm-zephyr-eabi/bin/arm-zephyr-eabi-gcc" ]]; then
-    set_tool_if_empty gcc "${tc}/arm-zephyr-eabi/bin/arm-zephyr-eabi-gcc" "${src_label}" || true
+    set_tool_if_empty gcc "${tc}/arm-zephyr-eabi/bin/arm-zephyr-eabi-gcc" "${src_label}" "--version" "${tc}" || true
     matched=1
   fi
 
@@ -1010,11 +1070,26 @@ fi
 # Persist validated paths to env.json & env.sh (strict JSON escaping, never breaks on quotes/spaces)
 if (( CHECK_ONLY == 0 )); then
   NOW_UTC="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  SAVED_PY_HOME=""
+  SAVED_PY_PATH=""
+  if [[ -n "${FOUND_TC_BUNDLE}" ]]; then
+    if [[ -x "${FOUND_TC_BUNDLE}/opt/bin/python3" || -x "${FOUND_TC_BUNDLE}/opt/bin/python" ]]; then
+      SAVED_PY_HOME="${FOUND_TC_BUNDLE}/opt/bin"
+    fi
+    for sd in "opt/bin/Lib" "opt/bin/Lib/site-packages"; do
+      [[ -d "${FOUND_TC_BUNDLE}/${sd}" ]] && SAVED_PY_PATH="${SAVED_PY_PATH:+${SAVED_PY_PATH}:}${FOUND_TC_BUNDLE}/${sd}"
+    done
+    for sp in "${FOUND_TC_BUNDLE}"/usr/local/lib/python*/site-packages "${FOUND_TC_BUNDLE}"/usr/lib/python*/site-packages "${FOUND_TC_BUNDLE}"/usr/lib/python*/dist-packages; do
+      [[ -d "${sp}" ]] && SAVED_PY_PATH="${SAVED_PY_PATH:+${SAVED_PY_PATH}:}${sp}"
+    done
+  fi
   cat > "${ENV_JSON}" <<EOF
 {
   "zephyrBase": "$(json_escape "${FOUND_ZEPHYR_BASE}")",
   "zephyrSdkDir": "$(json_escape "${FOUND_SDK_DIR}")",
   "toolchainBundleDir": "$(json_escape "${FOUND_TC_BUNDLE}")",
+  "pythonHome": "$(json_escape "${SAVED_PY_HOME}")",
+  "pythonPathEnv": "$(json_escape "${SAVED_PY_PATH}")",
   "westPath": "$(json_escape "${FOUND_WEST}")",
   "cmakePath": "$(json_escape "${FOUND_CMAKE}")",
   "ninjaPath": "$(json_escape "${FOUND_NINJA}")",
@@ -1036,6 +1111,8 @@ EOF
     echo "# Generated by Zephyr Creator Studio setup-zephyr.sh at ${NOW_UTC}"
     [[ -n "${FOUND_ZEPHYR_BASE}" ]] && printf 'export ZEPHYR_BASE=%q\n' "${FOUND_ZEPHYR_BASE}"
     [[ -n "${FOUND_SDK_DIR}" ]]     && printf 'export ZEPHYR_SDK_INSTALL_DIR=%q\n' "${FOUND_SDK_DIR}"
+    [[ -n "${SAVED_PY_HOME}" ]]     && printf 'export PYTHONHOME=%q\n' "${SAVED_PY_HOME}"
+    [[ -n "${SAVED_PY_PATH}" ]]     && printf 'export PYTHONPATH=%q:"${PYTHONPATH:-}"\n' "${SAVED_PY_PATH}"
     if [[ -n "${FOUND_TC_BUNDLE}" ]]; then
       for sd in "usr/local/bin" "opt/bin" "opt/bin/Scripts" "usr/bin" "opt/zephyr-sdk/arm-zephyr-eabi/bin"; do
         [[ -d "${FOUND_TC_BUNDLE}/${sd}" ]] && printf 'export PATH=%q:"${PATH}"\n' "${FOUND_TC_BUNDLE}/${sd}"

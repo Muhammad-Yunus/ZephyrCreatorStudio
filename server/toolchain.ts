@@ -47,6 +47,8 @@ export interface EnvConfigFile {
   zephyrBase?: string;
   zephyrSdkDir?: string;
   toolchainBundleDir?: string;
+  pythonHome?: string;
+  pythonPathEnv?: string;
   westPath?: string;
   cmakePath?: string;
   ninjaPath?: string;
@@ -423,6 +425,87 @@ function discoverNcsAndVsCodeCandidates(cfg: EnvConfigFile): DiscoveredCandidate
   };
 }
 
+function inferNcsBundleDir(candidatePath?: string | null): string | null {
+  if (!candidatePath) return null;
+  const normalized = candidatePath.replace(/\\/g, '/');
+  const m = normalized.match(/^(.*?)\/(?:opt\/(?:bin|zephyr-sdk)|usr\/(?:local\/)?bin|mingw64\/bin|git\/(?:cmd|bin))(?:\/|$)/i);
+  if (m?.[1]) {
+    const root = process.platform === 'win32' ? m[1].replace(/\//g, '\\') : m[1];
+    if (
+      fs.existsSync(path.join(root, 'opt', 'bin')) ||
+      fs.existsSync(path.join(root, 'usr', 'local', 'bin'))
+    ) {
+      return root;
+    }
+  }
+  return null;
+}
+
+function buildBundleEnv(
+  bundleDir: string | null | undefined,
+  cfg?: EnvConfigFile,
+  extraPathDirs: string[] = []
+): NodeJS.ProcessEnv {
+  const isWin = process.platform === 'win32';
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  const pathDirs = [...extraPathDirs];
+
+  if (bundleDir && fs.existsSync(bundleDir)) {
+    for (const sd of getBundleBinSubdirs(isWin)) {
+      const dir = path.join(bundleDir, sd);
+      if (fs.existsSync(dir)) pathDirs.push(dir);
+    }
+    const sdkGccBin = path.join(bundleDir, 'opt', 'zephyr-sdk', 'arm-zephyr-eabi', 'bin');
+    if (fs.existsSync(sdkGccBin)) pathDirs.push(sdkGccBin);
+
+    const optBin = path.join(bundleDir, 'opt', 'bin');
+    const pyExe = path.join(optBin, isWin ? 'python.exe' : 'python3');
+    if (fs.existsSync(pyExe) || fs.existsSync(path.join(optBin, 'python'))) {
+      env.PYTHONHOME = optBin;
+    }
+
+    const pyPaths: string[] = [];
+    for (const rel of isWin ? ['opt\\bin\\Lib', 'opt\\bin\\Lib\\site-packages'] : ['opt/bin/Lib', 'opt/bin/Lib/site-packages']) {
+      const d = path.join(bundleDir, rel);
+      if (fs.existsSync(d)) pyPaths.push(d);
+    }
+    if (!isWin) {
+      for (const libParent of [path.join(bundleDir, 'usr', 'local', 'lib'), path.join(bundleDir, 'usr', 'lib')]) {
+        try {
+          if (!fs.existsSync(libParent)) continue;
+          for (const entry of fs.readdirSync(libParent, { withFileTypes: true })) {
+            if (entry.isDirectory() && entry.name.startsWith('python')) {
+              for (const sub of ['site-packages', 'dist-packages']) {
+                const sp = path.join(libParent, entry.name, sub);
+                if (fs.existsSync(sp)) pyPaths.push(sp);
+              }
+            }
+          }
+        } catch {
+          // ignore unreadable lib dir
+        }
+      }
+    }
+    if (pyPaths.length > 0) {
+      const prevPyPath = env.PYTHONPATH ? [env.PYTHONPATH] : [];
+      env.PYTHONPATH = Array.from(new Set([...pyPaths, ...prevPyPath])).join(path.delimiter);
+    }
+  }
+
+  if (cfg?.pythonHome && !env.PYTHONHOME && fs.existsSync(expandHome(cfg.pythonHome))) {
+    env.PYTHONHOME = expandHome(cfg.pythonHome);
+  }
+  if (cfg?.pythonPathEnv && !env.PYTHONPATH) {
+    env.PYTHONPATH = cfg.pythonPathEnv;
+  }
+
+  const existingPath = process.env.PATH ?? process.env.Path ?? '';
+  const mergedPath = Array.from(new Set([...pathDirs, ...existingPath.split(path.delimiter).filter(Boolean)])).join(path.delimiter);
+  env.PATH = mergedPath;
+  if (isWin) env.Path = mergedPath;
+  return env;
+}
+
 async function probeBinary(
   name: string,
   candidates: string[],
@@ -439,16 +522,22 @@ async function probeBinary(
     if (requirePython3 && /\\Microsoft\\WindowsApps\\python/i.test(bin)) continue;
     // If candidate is an absolute path, skip straight if missing (avoids spawning ENOENT)
     if (path.isAbsolute(bin) && !fs.existsSync(bin)) continue;
+    const bundleDir = inferNcsBundleDir(bin);
     try {
       const { stdout, stderr } = await execFileAsync(bin, versionArgs, {
         timeout: 2500,
         windowsHide: true,
+        env: bundleDir ? buildBundleEnv(bundleDir) : process.env,
       });
       const text = (stdout || stderr || '').trim().split(/\r?\n/)[0]?.slice(0, 80) ?? '';
       if (requirePython3 && !/Python 3/i.test(text)) continue;
       return { name, found: true, path: bin, version: text, required };
-    } catch {
-      // Try next candidate
+    } catch (err) {
+      const e = err as { code?: string | number; stderr?: string; stdout?: string; message?: string };
+      // Expected when probing candidate paths / PATH entries for uninstalled tools
+      if (e.code === 'ENOENT') continue;
+      const detail = (e.stderr || e.stdout || e.message || '').trim().split(/\r?\n/).pop()?.slice(0, 140);
+      log('DEBUG', 'toolchain', 'Tool probe candidate exited non-zero', { name, bin, bundleDir, detail });
     }
   }
   return { name, found: false, required };
@@ -587,7 +676,8 @@ export async function runRealWestBuild(
     '-DDTC_OVERLAY_FILE=boards/nrf52840_promicro.overlay',
   ];
 
-  // Prepend detected tool directories (from NCS / VS Code bundle or env.json) to PATH
+  // Prepend detected tool directories and inject scoped NCS Python env (PYTHONHOME/PYTHONPATH) when running from a Nordic bundle
+  const cfg = loadEnvConfig();
   const extraPathDirs: string[] = [];
   for (const t of toolchain.tools) {
     if (t.found && t.path && path.isAbsolute(t.path)) {
@@ -595,13 +685,13 @@ export async function runRealWestBuild(
       if (fs.existsSync(dir)) extraPathDirs.push(dir);
     }
   }
-  const existingPath = process.env.PATH ?? process.env.Path ?? '';
-  const mergedPath = Array.from(new Set([...extraPathDirs, ...existingPath.split(path.delimiter).filter(Boolean)])).join(path.delimiter);
+  const bundleDir =
+    inferNcsBundleDir(westBin) ??
+    inferNcsBundleDir(toolchain.zephyrSdkDir) ??
+    (cfg.toolchainBundleDir && fs.existsSync(expandHome(cfg.toolchainBundleDir)) ? expandHome(cfg.toolchainBundleDir) : null);
 
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    PATH: mergedPath,
-    ...(process.platform === 'win32' ? { Path: mergedPath } : {}),
+    ...buildBundleEnv(bundleDir, bundleDir ? cfg : undefined, extraPathDirs),
     ...(toolchain.zephyrBase ? { ZEPHYR_BASE: toolchain.zephyrBase } : {}),
     ...(toolchain.zephyrSdkDir ? { ZEPHYR_SDK_INSTALL_DIR: toolchain.zephyrSdkDir } : {}),
   };
@@ -611,6 +701,8 @@ export async function runRealWestBuild(
     boardTarget: target,
     pristine,
     westBin,
+    bundleDir,
+    pythonHome: env.PYTHONHOME ?? null,
     zephyrBase: toolchain.zephyrBase,
     zephyrSdkDir: toolchain.zephyrSdkDir,
     args,

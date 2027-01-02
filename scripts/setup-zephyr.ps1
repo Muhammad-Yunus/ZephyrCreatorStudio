@@ -128,12 +128,58 @@ function ConvertFrom-Jsonc {
   }
 }
 
-# Execute a binary safely and return its first line if exit code is 0
+# Infer NCS toolchain bundle root from a binary or directory path (e.g. C:\ncs\toolchains\<id>\opt\bin\Scripts\west.exe -> C:\ncs\toolchains\<id>)
+function Infer-NcsBundleDir {
+  param([string]$CandidatePath)
+  if ([string]::IsNullOrWhiteSpace($CandidatePath)) { return $null }
+  $norm = $CandidatePath -replace '/', '\'
+  if ($norm -match '^(?<root>.+?)[\\/](opt[\\/](bin|zephyr-sdk)|usr[\\/](local[\\/])?bin|mingw64[\\/]bin|git[\\/](cmd|bin))([\\/]|$)') {
+    $root = $Matches['root']
+    if (Test-Path -LiteralPath (Join-Path $root 'opt\bin') -PathType Container) {
+      return $root
+    }
+  }
+  if ((Test-Path -LiteralPath (Join-Path $norm 'opt\bin\python.exe') -PathType Leaf) -or
+      (Test-Path -LiteralPath (Join-Path $norm 'opt\bin\Scripts\west.exe') -PathType Leaf)) {
+    return $norm
+  }
+  return $null
+}
+
+# Build scoped PATH / PYTHONHOME / PYTHONPATH values for an NCS bundle (without mutating global User env vars)
+function Get-BundleEnvOverrides {
+  param([string]$BundleDir)
+  if (-not $BundleDir -or -not (Test-Path -LiteralPath $BundleDir -PathType Container)) { return $null }
+  $pathDirs = @()
+  foreach ($sd in @('opt\bin', 'opt\bin\Scripts', 'mingw64\bin', 'git\cmd', 'git\bin', 'usr\local\bin', 'usr\bin', 'opt\zephyr-sdk\arm-zephyr-eabi\bin')) {
+    $d = Join-Path $BundleDir $sd
+    if (Test-Path -LiteralPath $d -PathType Container) { $pathDirs += $d }
+  }
+  $pyHome = $null
+  $pyOpt = Join-Path $BundleDir 'opt\bin'
+  if (Test-Path -LiteralPath (Join-Path $pyOpt 'python.exe') -PathType Leaf) {
+    $pyHome = $pyOpt
+  }
+  $pyPathDirs = @()
+  foreach ($pd in @('opt\bin\Lib', 'opt\bin\Lib\site-packages')) {
+    $d = Join-Path $BundleDir $pd
+    if (Test-Path -LiteralPath $d -PathType Container) { $pyPathDirs += $d }
+  }
+  return [pscustomobject]@{
+    BundleDir  = $BundleDir
+    PathDirs   = $pathDirs
+    PythonHome = $pyHome
+    PythonPath = if ($pyPathDirs.Count -gt 0) { $pyPathDirs -join ';' } else { $null }
+  }
+}
+
+# Execute a binary safely (with scoped NCS bundle env when applicable) and return its first line if exit code is 0
 function Test-BinaryExec {
   param(
     [string]$BinPath,
     [string]$VersionFlag = "--version",
-    [switch]$RequirePython3
+    [switch]$RequirePython3,
+    [string]$BundleDir = ""
   )
   if ([string]::IsNullOrWhiteSpace($BinPath)) { return $null }
   $resolved = $BinPath
@@ -148,14 +194,35 @@ function Test-BinaryExec {
     Write-Log "DEBUG" "Skipping Windows Store Python stub: $resolved"
     return $null
   }
+
+  $effectiveBundle = if ($BundleDir) { $BundleDir } else { Infer-NcsBundleDir $resolved }
+  $origPath = $env:PATH
+  $origPyHome = $env:PYTHONHOME
+  $origPyPath = $env:PYTHONPATH
+  $appliedBundleEnv = $false
+
   try {
+    if ($effectiveBundle) {
+      $ovr = Get-BundleEnvOverrides $effectiveBundle
+      if ($ovr) {
+        if ($ovr.PathDirs.Count -gt 0) {
+          $env:PATH = ($ovr.PathDirs -join ';') + ';' + $origPath
+        }
+        if ($ovr.PythonHome) { $env:PYTHONHOME = $ovr.PythonHome }
+        if ($ovr.PythonPath) { $env:PYTHONPATH = $ovr.PythonPath }
+        $appliedBundleEnv = $true
+        Write-Log "DEBUG" "Applying scoped NCS bundle env for probe ($effectiveBundle): PYTHONHOME=$($env:PYTHONHOME)"
+      }
+    }
     $prev = $ErrorActionPreference
     $ErrorActionPreference = "SilentlyContinue"
     $out = & $resolved $VersionFlag 2>&1 | Out-String
     $exit = $LASTEXITCODE
     $ErrorActionPreference = $prev
     if ($exit -ne 0) {
-      Write-Log "DEBUG" "Binary returned exit=${exit}: $resolved"
+      $errSnippet = ($out -split "`r?`n" | Where-Object { $_.Trim() -ne "" } | Select-Object -Last 1)
+      if ($errSnippet) { $errSnippet = $errSnippet.Trim() }
+      Write-Log "DEBUG" "Binary returned exit=${exit}: $resolved$(if ($errSnippet) { " | $errSnippet" })"
       return $null
     }
     $firstLine = ($out -split "`r?`n" | Where-Object { $_.Trim() -ne "" } | Select-Object -First 1)
@@ -165,10 +232,20 @@ function Test-BinaryExec {
       Write-Log "DEBUG" "Skipping non-Python3 binary: $resolved ($firstLine)"
       return $null
     }
-    return [pscustomobject]@{ Path = $resolved; Version = if ($firstLine) { $firstLine } else { "detected" } }
+    return [pscustomobject]@{
+      Path      = $resolved
+      Version   = if ($firstLine) { $firstLine } else { "detected" }
+      BundleDir = $effectiveBundle
+    }
   } catch {
     Write-Log "DEBUG" "Binary probe error (${resolved}): $($_.Exception.Message)"
     return $null
+  } finally {
+    if ($appliedBundleEnv) {
+      $env:PATH = $origPath
+      $env:PYTHONHOME = $origPyHome
+      $env:PYTHONPATH = $origPyPath
+    }
   }
 }
 
@@ -225,12 +302,16 @@ function Set-ToolIfEmpty {
     [string]$Key,
     [string]$BinPath,
     [string]$Source,
-    [switch]$RequirePython3
+    [switch]$RequirePython3,
+    [string]$BundleDir = ""
   )
   if ($null -ne $Found[$Key]) { return $false }
-  $res = Test-BinaryExec -BinPath $BinPath -RequirePython3:$RequirePython3
+  $res = Test-BinaryExec -BinPath $BinPath -RequirePython3:$RequirePython3 -BundleDir $BundleDir
   if ($res) {
     $Found[$Key] = [pscustomobject]@{ Path = $res.Path; Version = $res.Version; Source = $Source }
+    if ($res.BundleDir -and -not $FoundTcBundle) {
+      $script:FoundTcBundle = $res.BundleDir
+    }
     Write-Log "DEBUG" "FOUND ${Key} [$Source]: $($res.Path) ($($res.Version))"
     return $true
   }
@@ -247,13 +328,13 @@ function Scan-NcsBundle {
   foreach ($sd in $subDirs) {
     $dir = Join-Path $BundleDir $sd
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
-    if (Set-ToolIfEmpty "west"   (Join-Path $dir "west.exe")   $SourceLabel) { $matched = $true }
-    if (Set-ToolIfEmpty "cmake"  (Join-Path $dir "cmake.exe")  $SourceLabel) { $matched = $true }
-    if (Set-ToolIfEmpty "ninja"  (Join-Path $dir "ninja.exe")  $SourceLabel) { $matched = $true }
-    if (Set-ToolIfEmpty "dtc"    (Join-Path $dir "dtc.exe")    $SourceLabel) { $matched = $true }
-    if (Set-ToolIfEmpty "python" (Join-Path $dir "python.exe") $SourceLabel -RequirePython3) { $matched = $true }
-    if (Set-ToolIfEmpty "git"    (Join-Path $dir "git.exe")    $SourceLabel) { $matched = $true }
-    if (Set-ToolIfEmpty "gperf"  (Join-Path $dir "gperf.exe")  $SourceLabel) { $matched = $true }
+    if (Set-ToolIfEmpty "west"   (Join-Path $dir "west.exe")   $SourceLabel -BundleDir $BundleDir) { $matched = $true }
+    if (Set-ToolIfEmpty "cmake"  (Join-Path $dir "cmake.exe")  $SourceLabel -BundleDir $BundleDir) { $matched = $true }
+    if (Set-ToolIfEmpty "ninja"  (Join-Path $dir "ninja.exe")  $SourceLabel -BundleDir $BundleDir) { $matched = $true }
+    if (Set-ToolIfEmpty "dtc"    (Join-Path $dir "dtc.exe")    $SourceLabel -BundleDir $BundleDir) { $matched = $true }
+    if (Set-ToolIfEmpty "python" (Join-Path $dir "python.exe") $SourceLabel -RequirePython3 -BundleDir $BundleDir) { $matched = $true }
+    if (Set-ToolIfEmpty "git"    (Join-Path $dir "git.exe")    $SourceLabel -BundleDir $BundleDir) { $matched = $true }
+    if (Set-ToolIfEmpty "gperf"  (Join-Path $dir "gperf.exe")  $SourceLabel -BundleDir $BundleDir) { $matched = $true }
   }
 
   # Embedded Zephyr SDK inside NCS bundle
@@ -267,12 +348,12 @@ function Scan-NcsBundle {
       if (-not $FoundSdkDir) {
         $script:FoundSdkDir = [pscustomobject]@{ Path = $sdk; Source = $SourceLabel; Version = (Split-Path $sdk -Leaf) }
       }
-      if (Set-ToolIfEmpty "gcc" $gccPath $SourceLabel) { $matched = $true }
+      if (Set-ToolIfEmpty "gcc" $gccPath $SourceLabel -BundleDir $BundleDir) { $matched = $true }
     }
   }
   $directGcc = Join-Path $BundleDir "arm-zephyr-eabi\bin\arm-zephyr-eabi-gcc.exe"
   if (Test-Path -LiteralPath $directGcc) {
-    if (Set-ToolIfEmpty "gcc" $directGcc $SourceLabel) { $matched = $true }
+    if (Set-ToolIfEmpty "gcc" $directGcc $SourceLabel -BundleDir $BundleDir) { $matched = $true }
   }
 
   if ($matched -and -not $FoundTcBundle) {
@@ -837,10 +918,13 @@ try {
 
   # Persist strict UTF-8 WITHOUT BOM so Node.js JSON.parse() always succeeds
   if (-not $CheckOnly) {
+    $bundleEnv = if ($FoundTcBundle) { Get-BundleEnvOverrides $FoundTcBundle } else { $null }
     $cfgObj = [ordered]@{
       zephyrBase               = if ($FoundZephyrBase) { $FoundZephyrBase.Path } else { "" }
       zephyrSdkDir             = if ($FoundSdkDir) { $FoundSdkDir.Path } else { "" }
       toolchainBundleDir       = if ($FoundTcBundle) { $FoundTcBundle } else { "" }
+      pythonHome               = if ($bundleEnv -and $bundleEnv.PythonHome) { $bundleEnv.PythonHome } else { "" }
+      pythonPathEnv            = if ($bundleEnv -and $bundleEnv.PythonPath) { $bundleEnv.PythonPath } else { "" }
       westPath                 = if ($Found["west"]) { $Found["west"].Path } else { "" }
       cmakePath                = if ($Found["cmake"]) { $Found["cmake"].Path } else { "" }
       ninjaPath                = if ($Found["ninja"]) { $Found["ninja"].Path } else { "" }
