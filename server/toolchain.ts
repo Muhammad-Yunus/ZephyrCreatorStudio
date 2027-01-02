@@ -13,6 +13,50 @@ export function isBuildActive(projectId: string): boolean {
   return activeBuilds.has(projectId);
 }
 
+const WEST_BUILD_TIMEOUT_MS = 600_000;
+
+function terminateProcessTree(proc: ChildProcess): void {
+  const pid = proc.pid;
+  if (!pid) {
+    try {
+      proc.kill('SIGTERM');
+    } catch {
+      // Already exited
+    }
+    return;
+  }
+
+  if (process.platform === 'win32') {
+    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {
+      // Ignore errors if process already exited
+    });
+    return;
+  }
+
+  try {
+    process.kill(-pid, 'SIGTERM');
+  } catch {
+    try {
+      proc.kill('SIGTERM');
+    } catch {
+      // Already exited
+    }
+  }
+  setTimeout(() => {
+    if (proc.exitCode === null && proc.signalCode === null) {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // Already exited
+        }
+      }
+    }
+  }, 2500).unref();
+}
+
 export function cancelActiveBuild(projectId: string): { cancelled: boolean; message: string } {
   const entry = activeBuilds.get(projectId);
   if (!entry) {
@@ -24,18 +68,9 @@ export function cancelActiveBuild(projectId: string): { cancelled: boolean; mess
     elapsedMs: Date.now() - entry.startedAt,
   });
   try {
-    entry.proc.kill('SIGTERM');
-    setTimeout(() => {
-      if (entry.proc.exitCode === null && entry.proc.signalCode === null) {
-        try {
-          entry.proc.kill('SIGKILL');
-        } catch {
-          // Process already exited
-        }
-      }
-    }, 2500).unref();
+    terminateProcessTree(entry.proc);
   } catch (err) {
-    log('WARN', 'west-build', 'Failed to send SIGTERM to build process', {
+    log('WARN', 'west-build', 'Failed to terminate build process tree', {
       projectId,
       error: err instanceof Error ? err.message : String(err),
     });
@@ -757,6 +792,7 @@ export async function runRealWestBuild(
       cwd: buildDir,
       env,
       windowsHide: true,
+      detached: process.platform !== 'win32',
     });
 
     const entry = { proc, cancelled: false, startedAt: startMs };
@@ -773,11 +809,12 @@ export async function runRealWestBuild(
       }
     }
 
+    const timeoutSec = Math.round(WEST_BUILD_TIMEOUT_MS / 1000);
     const timer = setTimeout(() => {
       timedOut = true;
-      pushLine('[error] west build timed out after 180s — terminating process.');
+      pushLine(`[error] west build timed out after ${timeoutSec}s — terminating process tree.`);
       cancelActiveBuild(projectId);
-    }, 180_000);
+    }, WEST_BUILD_TIMEOUT_MS);
     timer.unref();
 
     const finish = (code: number | null, errMessage?: string) => {
@@ -791,11 +828,27 @@ export async function runRealWestBuild(
       if (stderrRemainder) pushLine(stderrRemainder);
 
       const durationMs = Date.now() - startMs;
-      const elfPath = path.join(buildDir, 'build', 'zephyr', 'zephyr.elf');
-      const hexPath = path.join(buildDir, 'build', 'zephyr', 'zephyr.hex');
-      const uf2PathCandidate = path.join(buildDir, 'build', 'zephyr', 'zephyr.uf2');
-      const artifact = fs.existsSync(hexPath) ? hexPath : fs.existsSync(elfPath) ? elfPath : null;
-      const uf2Path = fs.existsSync(uf2PathCandidate) ? uf2PathCandidate : null;
+      const appName = path.basename(buildDir);
+      const outRoot = path.join(buildDir, 'build');
+      const mergedHexPath = path.join(outRoot, 'merged.hex');
+      const hexCandidates = [
+        mergedHexPath,
+        path.join(outRoot, 'zephyr', 'zephyr.hex'),
+        path.join(outRoot, appName, 'zephyr', 'zephyr.hex'),
+      ];
+      const elfCandidates = [
+        path.join(outRoot, 'zephyr', 'zephyr.elf'),
+        path.join(outRoot, appName, 'zephyr', 'zephyr.elf'),
+      ];
+      const uf2Candidates = [
+        path.join(outRoot, 'zephyr', 'zephyr.uf2'),
+        path.join(outRoot, appName, 'zephyr', 'zephyr.uf2'),
+      ];
+      const artifact =
+        hexCandidates.find((p) => fs.existsSync(p)) ??
+        elfCandidates.find((p) => fs.existsSync(p)) ??
+        null;
+      const uf2Path = uf2Candidates.find((p) => fs.existsSync(p)) ?? null;
 
       let flashBytes: number | null = null;
       let sramBytes: number | null = null;
@@ -816,7 +869,7 @@ export async function runRealWestBuild(
           cancelled: !timedOut,
           durationMs,
           logs: logs.length > 0 ? logs : [timedOut ? 'west build timed out' : 'west build cancelled'],
-          errors: [timedOut ? 'west build timed out after 180s' : 'Build cancelled by user'],
+          errors: [timedOut ? `west build timed out after ${timeoutSec}s` : 'Build cancelled by user'],
           artifactPath: null,
           uf2Path: null,
           flashBytes: null,
@@ -826,7 +879,12 @@ export async function runRealWestBuild(
       }
 
       if (code === 0) {
-        log('INFO', 'west-build', 'west build succeeded', { projectId, durationMs, flashBytes, sramBytes, uf2: Boolean(uf2Path) });
+        const summaryParts = [`${(durationMs / 1000).toFixed(1)}s`];
+        if (flashBytes !== null) summaryParts.push(`FLASH ${flashBytes.toLocaleString()} B`);
+        if (sramBytes !== null) summaryParts.push(`RAM ${sramBytes.toLocaleString()} B`);
+        if (artifact) summaryParts.push(path.basename(artifact));
+        pushLine(`[ok] Build SUCCESS (${summaryParts.join(' · ')})`);
+        log('INFO', 'west-build', 'west build succeeded', { projectId, durationMs, flashBytes, sramBytes, uf2: Boolean(uf2Path), artifact });
         resolve({
           success: true,
           durationMs,
@@ -839,6 +897,7 @@ export async function runRealWestBuild(
         });
       } else {
         const msg = errMessage ?? `west build exited with code ${code ?? 'unknown'}`;
+        pushLine(`[error] Build FAILED — ${msg}`);
         log('ERROR', 'west-build', 'west build failed', { projectId, durationMs, code, error: msg });
         resolve({
           success: false,

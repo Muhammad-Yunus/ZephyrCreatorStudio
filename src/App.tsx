@@ -111,6 +111,7 @@ export default function App() {
   const [outputSummary, setOutputSummary] = useState<string[]>([]);
   const [generatedCode, setGeneratedCode] = useState<GenerateCodeResponse | null>(null);
   const [lastBuild, setLastBuild] = useState<BuildResponse | null>(null);
+  const [buildCancelled, setBuildCancelled] = useState(false);
 
   const [flashBytes, setFlashBytes] = useState(0);
   const [flashPercent, setFlashPercent] = useState(0);
@@ -268,6 +269,7 @@ export default function App() {
     setSelectedNodeId(detail.schematic.canvasState.nodes[0]?.id ?? null);
     setGeneratedCode(null);
     setLastBuild(null);
+    setBuildCancelled(false);
     setIsCodeStale(false);
 
     // Sync real memory estimate immediately from generator
@@ -669,6 +671,7 @@ export default function App() {
         ...prev,
         `[miss] ${data.message || (data.cancelled ? 'Build cancelled by user.' : 'No active build to cancel.')}`,
       ]);
+      if (data.cancelled) setBuildCancelled(true);
       setStatusMessage(data.cancelled ? 'Build cancelled' : 'No active build running');
     } catch {
       setStatusMessage('Failed to send build cancel request');
@@ -684,11 +687,14 @@ export default function App() {
       const ctrl = new AbortController();
       buildAbortRef.current = ctrl;
       setIsBuilding(true);
+      setBuildCancelled(false);
+      setLastBuild(null);
       setBottomTab('terminal');
       setStatusMessage(clean ? 'Running pristine west build…' : 'Running preflight & west build…');
       setTerminalLogs([clean ? '[info] Starting pristine west build stream…' : '[info] Starting west build stream…']);
 
       const applyBuildData = (data: BuildResponse) => {
+        setBuildCancelled(false);
         setLastBuild(data);
         setTerminalLogs(data.logs);
         setFlashBytes(data.flashBytes);
@@ -757,7 +763,7 @@ export default function App() {
               } else if (eventName === 'error') {
                 const msg = (payload as { error?: string; message?: string }).error || (payload as { message?: string }).message || 'Build stream error';
                 setTerminalLogs((prev) => [...prev, `[error] ${msg}`]);
-                setStatusMessage(msg);
+                setStatusMessage(`Build error — ${msg}`);
               }
             }
           }
@@ -852,6 +858,7 @@ export default function App() {
         setSelectedNodeId(detail.schematic.canvasState.nodes[0]?.id ?? null);
         setActiveTab('design');
         setLastBuild(null);
+        setBuildCancelled(false);
         setIsCodeStale(false);
 
         // Sync 1:1 generated Zephyr C++17, DeviceTree, and Kconfig immediately
@@ -1024,6 +1031,18 @@ export default function App() {
         statusMessage={statusMessage}
         toolchainReady={Boolean(toolchain?.ready)}
         isBuilding={isBuilding}
+        buildStatus={
+          isBuilding
+            ? 'building'
+            : buildCancelled
+            ? 'cancelled'
+            : lastBuild
+            ? lastBuild.compiled
+              ? 'success'
+              : 'failed'
+            : 'idle'
+        }
+        buildDurationMs={lastBuild?.durationMs ?? null}
         onCancelBuild={() => void handleCancelBuild()}
         onChangeTab={setBottomTab}
         onSelectProblemNode={(nodeId) => {

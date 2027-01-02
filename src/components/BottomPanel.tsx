@@ -3,11 +3,13 @@ import {
   Activity,
   AlertCircle,
   AlertTriangle,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
   Download,
   Info,
+  Loader2,
   Play,
   Plug,
   Send,
@@ -16,6 +18,7 @@ import {
   Trash2,
   Unplug,
   Usb,
+  XCircle,
 } from 'lucide-react';
 import type { BottomTab, ErcProblem } from '../types/schematic';
 
@@ -33,6 +36,8 @@ interface BottomPanelProps {
   statusMessage: string;
   toolchainReady: boolean;
   isBuilding?: boolean;
+  buildStatus?: 'idle' | 'building' | 'success' | 'failed' | 'cancelled';
+  buildDurationMs?: number | null;
   onCancelBuild?: () => void;
   onChangeTab: (tab: BottomTab) => void;
   onSelectProblemNode: (nodeId?: string) => void;
@@ -93,6 +98,8 @@ export function BottomPanel({
   statusMessage,
   toolchainReady,
   isBuilding = false,
+  buildStatus = 'idle',
+  buildDurationMs = null,
   onCancelBuild,
   onChangeTab,
   onSelectProblemNode,
@@ -104,6 +111,7 @@ export function BottomPanel({
   const [baudRate, setBaudRate] = useState<number>(115200);
   const [lineEnding, setLineEnding] = useState<LineEndingMode>('crlf');
   const [autoscroll, setAutoscroll] = useState(true);
+  const [terminalAutoscroll, setTerminalAutoscroll] = useState(true);
   const [showTimestamps, setShowTimestamps] = useState(true);
   const [serialConnected, setSerialConnected] = useState(false);
   const [serialConnecting, setSerialConnecting] = useState(false);
@@ -121,6 +129,7 @@ export function BottomPanel({
   const keepReadingRef = useRef(false);
   const rxLineBufferRef = useRef('');
   const serialScrollRef = useRef<HTMLDivElement>(null);
+  const terminalScrollRef = useRef<HTMLDivElement>(null);
 
   const hasWebSerial = typeof navigator !== 'undefined' && 'serial' in navigator;
 
@@ -164,10 +173,17 @@ export function BottomPanel({
 
   // Auto-scroll Serial output when enabled
   useEffect(() => {
-    if (autoscroll && activeTab === 'serial' && serialScrollRef.current) {
+    if (autoscroll && activeTab === 'serial' && !collapsed && serialScrollRef.current) {
       serialScrollRef.current.scrollTop = serialScrollRef.current.scrollHeight;
     }
-  }, [serialEntries, autoscroll, activeTab]);
+  }, [serialEntries, autoscroll, activeTab, collapsed]);
+
+  // Auto-scroll Terminal logs when enabled
+  useEffect(() => {
+    if (terminalAutoscroll && activeTab === 'terminal' && !collapsed && terminalScrollRef.current) {
+      terminalScrollRef.current.scrollTop = terminalScrollRef.current.scrollHeight;
+    }
+  }, [terminalLogs, terminalAutoscroll, activeTab, collapsed]);
 
   // Drag handle on top edge to resize bottom docking panel height
   useEffect(() => {
@@ -497,40 +513,101 @@ export function BottomPanel({
         >
           {activeTab === 'terminal' && (
             <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-              {isBuilding && onCancelBuild && (
-                <div className="px-3.5 py-1.5 border-b border-[#E2E8F0] bg-sky-50/70 flex items-center justify-between gap-2 shrink-0">
-                  <span className="text-[11px] font-mono text-sky-800">
-                    west build running — streaming live logs…
+              <div
+                className={`px-3.5 py-1 border-b border-[#E2E8F0] flex items-center justify-between gap-2 shrink-0 ${
+                  isBuilding
+                    ? 'bg-sky-50/70'
+                    : buildStatus === 'success'
+                    ? 'bg-emerald-50/75'
+                    : buildStatus === 'failed'
+                    ? 'bg-rose-50/75'
+                    : buildStatus === 'cancelled'
+                    ? 'bg-amber-50/75'
+                    : 'bg-[#F8FAFC]'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {isBuilding ? (
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-sky-800 truncate">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-sky-600" />
+                      <span>west build running — streaming live logs…</span>
+                    </span>
+                  ) : buildStatus === 'success' ? (
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-emerald-700 truncate">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                      <span>
+                        BUILD SUCCESS
+                        {buildDurationMs !== null ? ` (${(buildDurationMs / 1000).toFixed(1)}s)` : ''}
+                      </span>
+                    </span>
+                  ) : buildStatus === 'failed' ? (
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-rose-700 truncate">
+                      <XCircle className="w-3.5 h-3.5 shrink-0 text-rose-600" />
+                      <span>BUILD FAILED</span>
+                    </span>
+                  ) : buildStatus === 'cancelled' ? (
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-amber-700 truncate">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                      <span>BUILD CANCELLED</span>
+                    </span>
+                  ) : null}
+                  <span className="text-[11px] font-mono text-slate-500 shrink-0 tabular-nums">
+                    {buildStatus !== 'idle' && !isBuilding ? '· ' : ''}
+                    {!isBuilding ? `${terminalLogs.length} ${terminalLogs.length === 1 ? 'line' : 'lines'}` : ''}
                   </span>
-                  <button
-                    type="button"
-                    onClick={onCancelBuild}
-                    className="h-[22px] px-2 rounded border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-[10.5px] font-medium flex items-center gap-1"
-                  >
-                    <Square className="w-2.5 h-2.5 fill-current" />
-                    <span>Cancel Build</span>
-                  </button>
                 </div>
-              )}
-              <div className="flex-1 overflow-y-auto px-4 py-2.5 font-mono text-[11.5px] leading-[1.58] text-slate-700 space-y-0">
-                {terminalLogs.map((line, i) => (
-                  <div
-                    key={i}
-                    className={
-                      line.startsWith('[ok]')
-                        ? 'text-emerald-700'
-                        : line.startsWith('[miss]') || line.startsWith('[warn]')
-                        ? 'text-amber-700'
-                        : line.startsWith('[error]')
-                        ? 'text-rose-700 font-medium'
-                        : line.startsWith('$ ')
-                        ? 'text-sky-700 font-medium'
-                        : 'text-slate-700'
-                    }
-                  >
-                    {line || '\u00A0'}
-                  </div>
-                ))}
+                <div className="flex items-center gap-2.5 text-[11px] text-slate-600 shrink-0">
+                  <label className="flex items-center gap-1 cursor-pointer select-none whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      checked={terminalAutoscroll}
+                      onChange={(e) => setTerminalAutoscroll(e.target.checked)}
+                      className="rounded border-slate-300 text-sky-600"
+                    />
+                    <span>Auto-scroll</span>
+                  </label>
+                  {isBuilding && onCancelBuild && (
+                    <button
+                      type="button"
+                      onClick={onCancelBuild}
+                      className="h-[22px] px-2 rounded border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-[10.5px] font-medium flex items-center gap-1"
+                    >
+                      <Square className="w-2.5 h-2.5 fill-current" />
+                      <span>Cancel Build</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div
+                ref={terminalScrollRef}
+                className="flex-1 overflow-y-auto px-4 py-2.5 font-mono text-[11.5px] leading-[1.58] text-slate-700 space-y-0"
+              >
+                {terminalLogs.map((line, i) => {
+                  const isOk = line.startsWith('[ok]');
+                  const isErr = line.startsWith('[error]');
+                  const isWarn = line.startsWith('[miss]') || line.startsWith('[warn]');
+                  const isCmd = line.startsWith('$ ');
+                  return (
+                    <div
+                      key={i}
+                      className={
+                        isOk
+                          ? 'text-emerald-700 font-medium flex items-center gap-1.5'
+                          : isWarn
+                          ? 'text-amber-700'
+                          : isErr
+                          ? 'text-rose-700 font-medium flex items-center gap-1.5'
+                          : isCmd
+                          ? 'text-sky-700 font-medium'
+                          : 'text-slate-700'
+                      }
+                    >
+                      {isOk && <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600" />}
+                      {isErr && <XCircle className="w-3.5 h-3.5 shrink-0 text-rose-600" />}
+                      <span>{line || '\u00A0'}</span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -846,7 +923,55 @@ export function BottomPanel({
             </strong>
           </span>
           <span className="text-slate-300">|</span>
-          <span className="truncate text-slate-600">{statusMessage}</span>
+          {(() => {
+            const lower = statusMessage.toLowerCase();
+            const isBuildMsg = /west build|build stream|build cancelled|build request|build error|toolchain missing/.test(lower);
+            const isSuccess =
+              (isBuildMsg && buildStatus === 'success') ||
+              /succeeded|success\b|completed successfully/.test(lower);
+            const isError =
+              !isSuccess &&
+              ((isBuildMsg && buildStatus === 'failed') || /\bfailed\b|\berror\b|timed out/.test(lower));
+            const isWarn =
+              !isSuccess &&
+              !isError &&
+              ((isBuildMsg && buildStatus === 'cancelled') || /cancelled|missing on host/.test(lower));
+            const isBusy = isBuilding || (isBuildMsg && buildStatus === 'building');
+
+            if (isBusy) {
+              return (
+                <span className="inline-flex items-center gap-1.5 truncate text-sky-700 font-medium">
+                  <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-sky-600" />
+                  <span className="truncate">{statusMessage}</span>
+                </span>
+              );
+            }
+            if (isSuccess) {
+              return (
+                <span className="inline-flex items-center gap-1.5 truncate text-emerald-700 font-medium">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                  <span className="truncate">{statusMessage}</span>
+                </span>
+              );
+            }
+            if (isError) {
+              return (
+                <span className="inline-flex items-center gap-1.5 truncate text-rose-700 font-medium">
+                  <XCircle className="w-3.5 h-3.5 shrink-0 text-rose-600" />
+                  <span className="truncate">{statusMessage}</span>
+                </span>
+              );
+            }
+            if (isWarn) {
+              return (
+                <span className="inline-flex items-center gap-1.5 truncate text-amber-700 font-medium">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                  <span className="truncate">{statusMessage}</span>
+                </span>
+              );
+            }
+            return <span className="truncate text-slate-600">{statusMessage}</span>;
+          })()}
         </div>
         <div className="hidden md:flex items-center gap-1.5 text-slate-500 font-mono text-[10.5px] whitespace-nowrap shrink-0">
           <span>
